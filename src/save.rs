@@ -31,28 +31,56 @@ pub fn save(cfg: &Config, replay: &Replay) -> Result<PathBuf, String> {
     );
     drop(snap);
 
+    let full = remux(cfg, &raw, &mp4, &["-map", "0"])?;
+    if full.is_ok() {
+        let _ = fs::remove_file(&raw);
+        return Ok(mp4);
+    }
+    let full_err = full.unwrap_err();
+
+    // Still get a playable clip: try again with video only, and keep the
+    // raw stream (audio included) next to it.
+    let keep = dir.join(format!("{base}.ts"));
+    let video_only = remux(cfg, &raw, &mp4, &["-map", "0:v"])?;
+    let _ = fs::rename(&raw, &keep);
+    match video_only {
+        Ok(()) => {
+            warn!(
+                "audio couldn't be remuxed ({full_err}); saved video only, raw stream kept as {}",
+                keep.display()
+            );
+            Ok(mp4)
+        }
+        Err(e) => Err(format!("remux failed, kept the raw stream as {} ({e})", keep.display())),
+    }
+}
+
+/// ffmpeg -c copy from the raw .ts to .mp4. Outer Err = ffmpeg didn't run,
+/// inner Err = ffmpeg failed (its error text).
+fn remux(
+    cfg: &Config,
+    raw: &Path,
+    mp4: &Path,
+    map: &[&str],
+) -> Result<Result<(), String>, String> {
     let out = Command::new(&cfg.ffmpeg)
-        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y", "-f", "mpegts", "-i"])
-        .arg(&raw)
-        .args(["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart"])
-        .arg(&mp4)
+        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
+        // Probe deep enough to find the audio even if it starts late.
+        .args(["-analyzeduration", "30000000", "-probesize", "200000000"])
+        .args(["-f", "mpegts", "-i"])
+        .arg(raw)
+        .args(map)
+        .args(["-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart"])
+        .arg(mp4)
         .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("can't run ffmpeg: {e}"))?;
 
     if out.status.success() && mp4.exists() {
-        let _ = fs::remove_file(&raw);
-        Ok(mp4)
+        Ok(Ok(()))
     } else {
-        // Never lose the clip: keep the raw stream, it plays in mpv/Yuva.
-        let keep = dir.join(format!("{base}.ts"));
-        let _ = fs::rename(&raw, &keep);
-        Err(format!(
-            "remux failed, kept the raw stream as {} ({})",
-            keep.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
+        Ok(Err(String::from_utf8_lossy(&out.stderr).trim().to_string()))
     }
 }
 

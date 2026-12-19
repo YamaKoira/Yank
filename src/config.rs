@@ -12,6 +12,8 @@ pub const DEFAULT_TOML: &str = r#"# Yank config. Delete this file to get the def
 ffmpeg = "ffmpeg"
 
 # Where clips are saved. Empty = %USERPROFILE%\Videos\Yank
+# Use single quotes for Windows paths, e.g. 'H:\home\yama\Videos\Yank'
+# (in double quotes every \ would have to be written as \\).
 output_dir = ""
 
 # Hotkey that saves the replay. Modifiers: Ctrl, Alt, Shift, Win.
