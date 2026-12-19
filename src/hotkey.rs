@@ -1,4 +1,4 @@
-//! Global hotkey: parse "Alt+F10"-style strings and wait for presses.
+//! Hotkey strings like "Alt+F10". Registering happens in ui.rs.
 
 use crate::winapi;
 
@@ -6,8 +6,6 @@ pub struct Hotkey {
     pub modifiers: u32,
     pub vk: u32,
 }
-
-const SAVE_ID: i32 = 1;
 
 pub fn parse(text: &str) -> Result<Hotkey, String> {
     let mut modifiers = 0;
@@ -58,18 +56,4 @@ fn key_code(key: &str) -> Option<u32> {
         "space" => 0x20,
         _ => return None,
     })
-}
-
-/// Register the hotkey and call `on_press` each time it fires. Blocks.
-/// Must run on the thread that should own the hotkey (the main thread).
-pub fn listen(key: &Hotkey, mut on_press: impl FnMut()) -> Result<(), String> {
-    winapi::register_hotkey(SAVE_ID, key.modifiers | winapi::MOD_NOREPEAT, key.vk).map_err(
-        |code| format!("could not register the hotkey (error {code}); another program may already use it"),
-    )?;
-    while let Some(id) = winapi::wait_hotkey() {
-        if id == SAVE_ID {
-            on_press();
-        }
-    }
-    Ok(())
 }

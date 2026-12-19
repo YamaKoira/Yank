@@ -1,0 +1,107 @@
+//! Tray icon and its right-click menu.
+
+use std::mem::size_of;
+
+use windows::core::{w, HSTRING};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::UI::Shell::{
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, PostMessageW,
+    SetForegroundWindow, TrackPopupMenu, IDI_APPLICATION, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
+};
+
+use crate::ui::WM_TRAY;
+
+pub enum Command {
+    None,
+    Save,
+    OpenFolder,
+    OpenLog,
+    Reload,
+    Quit,
+}
+
+const ID_SAVE: usize = 1;
+const ID_FOLDER: usize = 2;
+const ID_LOG: usize = 3;
+const ID_RELOAD: usize = 4;
+const ID_QUIT: usize = 5;
+const ID_TITLE: usize = 100;
+
+fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
+    let mut data = NOTIFYICONDATAW {
+        cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: WM_TRAY,
+        ..Default::default()
+    };
+    // Plain application icon until Yank has its own.
+    data.hIcon = unsafe { LoadIconW(HINSTANCE::default(), IDI_APPLICATION) }.unwrap_or_default();
+    let tip: Vec<u16> = format!("Yank {}", env!("CARGO_PKG_VERSION")).encode_utf16().collect();
+    let n = tip.len().min(data.szTip.len() - 1);
+    data.szTip[..n].copy_from_slice(&tip[..n]);
+    data
+}
+
+pub fn add(hwnd: HWND) {
+    let data = icon_data(hwnd);
+    if !unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool() {
+        warn!("could not add the tray icon");
+    }
+}
+
+pub fn remove(hwnd: HWND) {
+    let data = icon_data(hwnd);
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_DELETE, &data);
+    }
+}
+
+/// Show the menu at the cursor and return what was picked.
+pub fn menu(hwnd: HWND) -> Command {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return Command::None;
+        };
+        let title = HSTRING::from(format!("Yank {}", env!("CARGO_PKG_VERSION")));
+        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, ID_TITLE, &title);
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, ID_SAVE, w!("Save clip"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_FOLDER, w!("Open clips folder"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_LOG, w!("Open log"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_RELOAD, w!("Reload config"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, w!("Quit"));
+
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        // Needed so the menu closes when you click elsewhere.
+        let _ = SetForegroundWindow(hwnd);
+        let picked = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            pt.x,
+            pt.y,
+            0,
+            hwnd,
+            None,
+        )
+        .0 as usize;
+        let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+
+        match picked {
+            ID_SAVE => Command::Save,
+            ID_FOLDER => Command::OpenFolder,
+            ID_LOG => Command::OpenLog,
+            ID_RELOAD => Command::Reload,
+            ID_QUIT => Command::Quit,
+            _ => Command::None,
+        }
+    }
+}

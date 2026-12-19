@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 use serde::Deserialize;
 
@@ -51,6 +52,12 @@ audio = "system"
 audio_apps = []
 audio_bitrate = "160k"
 
+# Show a small notification when a clip is saved (errors always show).
+notifications = true
+
+# Start Yank when you log in to Windows.
+start_with_windows = false
+
 # Extra ffmpeg arguments added after the encoder settings,
 # e.g. ["-quality", "quality"]
 extra_encoder_args = []
@@ -73,6 +80,8 @@ pub struct Config {
     pub audio_apps: Vec<String>,
     pub audio_bitrate: String,
     pub extra_encoder_args: Vec<String>,
+    pub notifications: bool,
+    pub start_with_windows: bool,
     /// Anything not known (old or misspelled settings), warned about on load.
     #[serde(flatten)]
     pub unknown: BTreeMap<String, toml::Value>,
@@ -95,9 +104,26 @@ impl Default for Config {
             audio_apps: Vec::new(),
             audio_bitrate: "160k".into(),
             extra_encoder_args: Vec::new(),
+            notifications: true,
+            start_with_windows: false,
             unknown: BTreeMap::new(),
         }
     }
+}
+
+static CURRENT: RwLock<Option<Arc<Config>>> = RwLock::new(None);
+
+/// The config in use (replaced by Reload config).
+pub fn current() -> Arc<Config> {
+    CURRENT
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .expect("config is loaded at startup")
+}
+
+pub fn set_current(cfg: Arc<Config>) {
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
 }
 
 pub fn load(path: &Path) -> Result<Config, String> {

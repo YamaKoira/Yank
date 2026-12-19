@@ -12,14 +12,21 @@ use std::time::{Duration, Instant};
 
 use crate::audio::{self, Format, Source};
 use crate::buffer::Replay;
-use crate::config::Config;
+use crate::config::{self, Config};
 use crate::ts;
 use crate::winapi::CREATE_NO_WINDOW;
 
-pub fn spawn(cfg: Arc<Config>, replay: Arc<Replay>) {
+/// Set by Reload config: restart ffmpeg with the new settings.
+static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub fn request_restart() {
+    RESTART_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+pub fn spawn(replay: Arc<Replay>) {
     thread::Builder::new()
         .name("capture".into())
-        .spawn(move || supervise(&cfg, &replay))
+        .spawn(move || supervise(&replay))
         .expect("could not start the capture thread");
 }
 
@@ -110,10 +117,12 @@ pub fn args(cfg: &Config, audio: Option<Format>) -> Vec<String> {
     a
 }
 
-fn supervise(cfg: &Config, replay: &Replay) {
+fn supervise(replay: &Replay) {
     let mut last_args: Vec<String> = Vec::new();
     let mut quick_fails: u32 = 0;
     loop {
+        let cfg = config::current();
+        let cfg = cfg.as_ref();
         let audio = audio_source(cfg);
         let args = args(cfg, audio.as_ref().map(|(f, _)| *f));
         if args != last_args {
@@ -123,7 +132,13 @@ fn supervise(cfg: &Config, replay: &Replay) {
 
         let started = Instant::now();
         match run_once(cfg, &args, replay, audio) {
-            Ok(status) => warn!("capture ffmpeg exited ({status})"),
+            Ok((_, true)) => {
+                // Asked for (config reload / new audio format): no waiting.
+                info!("restarting capture (buffer was cleared)");
+                replay.clear();
+                continue;
+            }
+            Ok((status, false)) => warn!("capture ffmpeg exited ({status})"),
             Err(e) => error!("could not run ffmpeg ({}): {e}", cfg.ffmpeg),
         }
         replay.clear();
@@ -161,7 +176,9 @@ fn run_once(
     args: &[String],
     replay: &Replay,
     audio: Option<(Format, Source)>,
-) -> std::io::Result<ExitStatus> {
+) -> std::io::Result<(ExitStatus, bool)> {
+    // This run already uses the newest config.
+    RESTART_REQUESTED.store(false, Ordering::SeqCst);
     let mut child = Command::new(&cfg.ffmpeg)
         .args(args)
         .stdin(if audio.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -191,8 +208,10 @@ fn run_once(
     let mut buf = vec![0u8; 64 * 1024];
     let mut pending: Vec<u8> = Vec::with_capacity(128 * 1024);
 
+    let mut requested = false;
     loop {
-        if restart.load(Ordering::SeqCst) {
+        if restart.load(Ordering::SeqCst) || RESTART_REQUESTED.swap(false, Ordering::SeqCst) {
+            requested = true;
             break;
         }
         let n = match out.read(&mut buf) {
@@ -222,5 +241,5 @@ fn run_once(
     }
 
     let _ = child.kill();
-    child.wait()
+    child.wait().map(|status| (status, requested))
 }

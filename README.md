@@ -10,6 +10,10 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 - Or, with `audio = "apps"`, only the programs listed in `audio_apps` (each with its child processes), mixed together. Needs Windows 10 2004 or newer.
 - When you press the hotkey (default **Alt+F10**), the buffer is remuxed (no re-encode) to `Videos\Yank\Yank_YYYY-MM-DD_HH-MM-SS.mp4`. It beeps when done.
 - If ffmpeg dies, Yank restarts it on its own. Everything goes to `yank.log` next to the exe.
+- Runs in the tray, no console window. Right-click the icon: Save clip, Open clips folder, Open log, Reload config, Quit. Double-click opens the clips folder.
+- A small fading notification shows when a clip is saved (`notifications = false` turns it off; errors always show).
+- `start_with_windows = true` adds Yank to your login programs (per-user Run key); `false` removes it again.
+- Only one Yank runs at a time.
 
 ## Needs
 
@@ -20,13 +24,18 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 
 1. `build.bat`
 2. Run `target\release\yank.exe` once. It writes `yank.toml` next to itself.
-3. Edit `yank.toml` if you want (encoder, bitrate, hotkey, audio device) and restart.
+3. Edit `yank.toml` if you want (encoder, bitrate, hotkey, audio) and pick **Reload config** from the tray menu. Reloading restarts recording, so the buffer starts over.
 
 ## Source layout
 
 | File | What's in it |
 |---|---|
 | `main.rs` | startup, wires everything together |
+| `app.rs` | shared state and the actions (save, open folder/log, reload) |
+| `ui.rs` | hidden main window: hotkey, message loop |
+| `tray.rs` | tray icon and menu |
+| `toast.rs` | the fading notification |
+| `autostart.rs` | start with Windows (registry Run key) |
 | `config.rs` | `yank.toml` loading and defaults |
 | `capture.rs` | ffmpeg command line, runs and restarts it |
 | `audio.rs` | audio shared bits: format, pacing, picking the source |
@@ -36,6 +45,6 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 | `buffer.rs` | RAM ring buffer of keyframe-aligned chunks |
 | `ts.rs` | the tiny bit of MPEG-TS parsing needed |
 | `save.rs` | dump buffer, remux to mp4 |
-| `hotkey.rs` | hotkey parsing and listening |
+| `hotkey.rs` | hotkey string parsing |
 | `winapi.rs` | the few Win32 calls, hand-declared |
 | `logging.rs` | console + `yank.log` |

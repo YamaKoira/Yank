@@ -10,7 +10,14 @@ use crate::buffer::{Replay, Snapshot};
 use crate::config::Config;
 use crate::winapi::{self, CREATE_NO_WINDOW};
 
-pub fn save(cfg: &Config, replay: &Replay) -> Result<PathBuf, String> {
+pub struct Saved {
+    pub path: PathBuf,
+    pub seconds: f64,
+    /// Audio couldn't be remuxed; the raw .ts was kept next to it.
+    pub video_only: bool,
+}
+
+pub fn save(cfg: &Config, replay: &Replay) -> Result<Saved, String> {
     let snap = replay
         .snapshot()
         .ok_or("nothing recorded yet (capture still starting?)")?;
@@ -30,12 +37,17 @@ pub fn save(cfg: &Config, replay: &Replay) -> Result<PathBuf, String> {
         snap.bytes() as f64 / 1e6,
         mp4.display()
     );
+    let seconds = snap.seconds;
     drop(snap);
 
     let full = remux(cfg, &raw, &mp4, &["-map", "0"])?;
     if full.is_ok() {
         let _ = fs::remove_file(&raw);
-        return Ok(mp4);
+        return Ok(Saved {
+            path: mp4,
+            seconds,
+            video_only: false,
+        });
     }
     let full_err = full.unwrap_err();
 
@@ -50,7 +62,11 @@ pub fn save(cfg: &Config, replay: &Replay) -> Result<PathBuf, String> {
                 "audio couldn't be remuxed ({full_err}); saved video only, raw stream kept as {}",
                 keep.display()
             );
-            Ok(mp4)
+            Ok(Saved {
+                path: mp4,
+                seconds,
+                video_only: true,
+            })
         }
         Err(e) => Err(format!("remux failed, kept the raw stream as {} ({e})", keep.display())),
     }

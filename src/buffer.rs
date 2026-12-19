@@ -18,6 +18,7 @@ struct Current {
 }
 
 struct Inner {
+    keep: Duration,
     done: VecDeque<Chunk>,
     current: Option<Current>,
     pat: Option<Vec<u8>>,
@@ -26,7 +27,6 @@ struct Inner {
 }
 
 pub struct Replay {
-    keep: Duration,
     inner: Mutex<Inner>,
 }
 
@@ -58,8 +58,8 @@ impl Snapshot {
 impl Replay {
     pub fn new(keep: Duration) -> Self {
         Self {
-            keep,
             inner: Mutex::new(Inner {
+                keep,
                 done: VecDeque::new(),
                 current: None,
                 pat: None,
@@ -86,7 +86,7 @@ impl Replay {
                 _ => {}
             }
             if ts::is_video_keyframe_start(p) {
-                g.finish_current(self.keep);
+                g.finish_current();
                 let cap = g.last_chunk_size + g.last_chunk_size / 4;
                 g.current = Some(Current {
                     start: Instant::now(),
@@ -98,6 +98,11 @@ impl Replay {
                 c.data.extend_from_slice(p);
             }
         }
+    }
+
+    /// Change how much is kept (Reload config).
+    pub fn set_keep(&self, keep: Duration) {
+        self.lock().keep = keep;
     }
 
     /// Forget everything (after ffmpeg restarts the timestamps start over).
@@ -135,7 +140,8 @@ impl Replay {
 }
 
 impl Inner {
-    fn finish_current(&mut self, keep: Duration) {
+    fn finish_current(&mut self) {
+        let keep = self.keep;
         if let Some(c) = self.current.take() {
             self.last_chunk_size = c.data.len();
             self.done.push_back(Chunk {
