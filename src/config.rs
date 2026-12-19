@@ -30,6 +30,12 @@ draw_mouse = true
 encoder = "h264_amf"
 bitrate = "20M"
 
+# ffmpeg -vf filter between capture and encoder. Empty = automatic:
+# AMF and software encoders get "hwdownload,format=bgra" (frames copied
+# through RAM, needed for AMF here), NVENC takes the GPU frames directly.
+# "none" = no filter at all.
+video_filter = ""
+
 # Optional DirectShow audio device, e.g. "Stereo Mix (Realtek(R) Audio)".
 # List them with: ffmpeg -list_devices true -f dshow -i dummy
 audio_device = ""
@@ -52,6 +58,7 @@ pub struct Config {
     pub draw_mouse: bool,
     pub encoder: String,
     pub bitrate: String,
+    pub video_filter: String,
     pub audio_device: String,
     pub audio_bitrate: String,
     pub extra_encoder_args: Vec<String>,
@@ -69,6 +76,7 @@ impl Default for Config {
             draw_mouse: true,
             encoder: "h264_amf".into(),
             bitrate: "20M".into(),
+            video_filter: String::new(),
             audio_device: String::new(),
             audio_bitrate: "160k".into(),
             extra_encoder_args: Vec::new(),

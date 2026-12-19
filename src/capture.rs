@@ -28,8 +28,16 @@ fn strs(v: &[&str]) -> Vec<String> {
 /// The ffmpeg command line for the 24/7 capture.
 pub fn args(cfg: &Config) -> Vec<String> {
     let enc = cfg.encoder.trim();
-    // These take ddagrab's D3D11 frames straight from the GPU (no copy to RAM).
     let gpu_encoder = enc.ends_with("_amf") || enc.ends_with("_nvenc");
+    // NVENC takes ddagrab's D3D11 frames straight from the GPU. AMF fails on
+    // them (SubmitInput error 18), so it gets them through RAM like software
+    // encoders do.
+    let filter = match cfg.video_filter.trim() {
+        "" if enc.ends_with("_nvenc") => None,
+        "" => Some("hwdownload,format=bgra"),
+        "none" => None,
+        custom => Some(custom),
+    };
     let audio = cfg.audio_device.trim();
 
     let mut a = strs(&["-hide_banner", "-nostdin", "-loglevel", "warning", "-f", "lavfi", "-i"]);
@@ -48,9 +56,8 @@ pub fn args(cfg: &Config) -> Vec<String> {
         a.extend(strs(&["-map", "1:a"]));
     }
 
-    if !gpu_encoder {
-        // Software encoders need the frames downloaded from the GPU first.
-        a.extend(strs(&["-vf", "hwdownload,format=bgra"]));
+    if let Some(f) = filter {
+        a.extend(strs(&["-vf", f]));
     }
 
     // One keyframe per second = clips can start on any second.

@@ -4,7 +4,7 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 
 ## How it works
 
-- ffmpeg grabs the screen with `ddagrab` (Desktop Duplication, frames stay on the GPU) and encodes on the GPU (`h264_amf` by default).
+- ffmpeg grabs the screen with `ddagrab` (Desktop Duplication) and encodes on the GPU (`h264_amf` by default). AMF can't take ddagrab's GPU frames directly here, so they're copied through RAM first (`video_filter` in `yank.toml`).
 - The encoded MPEG-TS stream goes to Yank over a pipe. Yank keeps the last `buffer_seconds` in RAM, cut at keyframes (one per second). Nothing is written to disk until you save, so it doesn't wear out the SSD.
 - When you press the hotkey (default **Alt+F10**), the buffer is remuxed (no re-encode) to `Videos\Yank\Yank_YYYY-MM-DD_HH-MM-SS.mp4`. It beeps when done.
 - If ffmpeg dies, Yank restarts it on its own. Everything goes to `yank.log` next to the exe.
