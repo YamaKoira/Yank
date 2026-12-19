@@ -39,9 +39,16 @@ bitrate = "20M"
 # "none" = no filter at all.
 video_filter = ""
 
-# Desktop audio: "system" records what your default speakers/headphones
-# play (follows the default device if you switch it), "off" = silent clips.
+# Audio in clips:
+#   "system" = everything your default speakers/headphones play
+#   "apps"   = only the programs in audio_apps (and their child processes)
+#   "off"    = silent clips
 audio = "system"
+
+# Programs recorded when audio = "apps", by exe name ("Discord.exe" or
+# just "discord"). Programs that start later are picked up within 2 s.
+# Find the name in Task Manager > Details.
+audio_apps = []
 audio_bitrate = "160k"
 
 # Extra ffmpeg arguments added after the encoder settings,
@@ -63,6 +70,7 @@ pub struct Config {
     pub bitrate: String,
     pub video_filter: String,
     pub audio: String,
+    pub audio_apps: Vec<String>,
     pub audio_bitrate: String,
     pub extra_encoder_args: Vec<String>,
     /// Anything not known (old or misspelled settings), warned about on load.
@@ -84,6 +92,7 @@ impl Default for Config {
             bitrate: "20M".into(),
             video_filter: String::new(),
             audio: "system".into(),
+            audio_apps: Vec::new(),
             audio_bitrate: "160k".into(),
             extra_encoder_args: Vec::new(),
             unknown: BTreeMap::new(),
@@ -116,8 +125,11 @@ impl Config {
         if !(1..=240).contains(&self.framerate) {
             return Err("framerate must be between 1 and 240".into());
         }
-        if !matches!(self.audio.as_str(), "system" | "off") {
-            return Err("audio must be \"system\" or \"off\"".into());
+        if !matches!(self.audio.as_str(), "system" | "apps" | "off") {
+            return Err("audio must be \"system\", \"apps\" or \"off\"".into());
+        }
+        if self.audio == "apps" && self.audio_apps.iter().all(|a| a.trim().is_empty()) {
+            return Err("audio = \"apps\" needs at least one program in audio_apps".into());
         }
         if self.encoder.trim().is_empty() {
             return Err("encoder can't be empty".into());

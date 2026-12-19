@@ -12,10 +12,13 @@ compile_error!("Yank 0.1.0 is Windows-only for now.");
 mod logging;
 
 mod audio;
+mod audio_apps;
+mod audio_device;
 mod buffer;
 mod capture;
 mod config;
 mod hotkey;
+mod procs;
 mod save;
 mod ts;
 mod winapi;

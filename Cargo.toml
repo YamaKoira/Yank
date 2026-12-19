@@ -1,6 +1,6 @@
 [package]
 name = "yank"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 description = "Yank a clip from the past: always-on replay recorder for Windows"
 license = "MIT"
@@ -12,7 +12,11 @@ windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Media_Audio",
     "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "implement",
 ] }
+# The #[implement] macro (audio_apps.rs) refers to windows_core directly.
+windows-core = "0.58"
 
 [profile.release]
 opt-level = 3

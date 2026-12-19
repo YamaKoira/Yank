@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::audio::{self, Format};
+use crate::audio::{self, Format, Source};
 use crate::buffer::Replay;
 use crate::config::Config;
 use crate::ts;
@@ -114,8 +114,8 @@ fn supervise(cfg: &Config, replay: &Replay) {
     let mut last_args: Vec<String> = Vec::new();
     let mut quick_fails: u32 = 0;
     loop {
-        let audio = desktop_audio(cfg);
-        let args = args(cfg, audio);
+        let audio = audio_source(cfg);
+        let args = args(cfg, audio.as_ref().map(|(f, _)| *f));
         if args != last_args {
             info!("capture: {} {}", cfg.ffmpeg, args.join(" "));
             last_args = args.clone();
@@ -139,19 +139,20 @@ fn supervise(cfg: &Config, replay: &Replay) {
     }
 }
 
-fn desktop_audio(cfg: &Config) -> Option<Format> {
-    if cfg.audio != "system" {
-        return None;
-    }
-    match audio::mix_format() {
-        Ok(f) => {
-            info!("desktop audio: {f}");
-            Some(f)
-        }
-        Err(e) => {
-            warn!("no desktop audio this run ({e}), recording video only");
-            None
-        }
+fn audio_source(cfg: &Config) -> Option<(Format, Source)> {
+    match cfg.audio.as_str() {
+        "apps" => Some((audio::APP_FORMAT, Source::Apps(cfg.audio_apps.clone()))),
+        "system" => match audio::mix_format() {
+            Ok(f) => {
+                info!("desktop audio: {f}");
+                Some((f, Source::System))
+            }
+            Err(e) => {
+                warn!("no desktop audio this run ({e}), recording video only");
+                None
+            }
+        },
+        _ => None,
     }
 }
 
@@ -159,7 +160,7 @@ fn run_once(
     cfg: &Config,
     args: &[String],
     replay: &Replay,
-    audio: Option<Format>,
+    audio: Option<(Format, Source)>,
 ) -> std::io::Result<ExitStatus> {
     let mut child = Command::new(&cfg.ffmpeg)
         .args(args)
@@ -182,8 +183,8 @@ fn run_once(
     }
 
     let restart = Arc::new(AtomicBool::new(false));
-    if let (Some(format), Some(stdin)) = (audio, child.stdin.take()) {
-        audio::spawn(stdin, format, restart.clone());
+    if let (Some((format, source)), Some(stdin)) = (audio, child.stdin.take()) {
+        audio::spawn(stdin, format, source, restart.clone());
     }
 
     let mut out = child.stdout.take().expect("stdout is piped");
