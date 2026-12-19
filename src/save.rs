@@ -23,8 +23,9 @@ pub fn save(cfg: &Config, replay: &Replay) -> Result<PathBuf, String> {
     let mp4 = dir.join(format!("{base}.mp4"));
 
     write_raw(&raw, &snap).map_err(|e| format!("can't write {}: {e}", raw.display()))?;
+    let (video_packets, audio_packets) = snap.packet_counts();
     info!(
-        "saving {:.1} s ({:.1} MB) to {}",
+        "saving {:.1} s ({:.1} MB, {video_packets} video / {audio_packets} audio packets) to {}",
         snap.seconds,
         snap.bytes() as f64 / 1e6,
         mp4.display()

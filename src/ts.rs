@@ -7,6 +7,15 @@ pub const PAT_PID: u16 = 0x0000;
 /// capture.rs tells ffmpeg to use these PIDs (-mpegts_pmt_start_pid / -mpegts_start_pid).
 pub const PMT_PID: u16 = 0x1000;
 pub const VIDEO_PID: u16 = 0x0100;
+/// Audio is mapped second, so ffmpeg gives it the next PID.
+pub const AUDIO_PID: u16 = 0x0101;
+
+/// Count packets with this PID in a run of whole TS packets.
+pub fn count_pid(data: &[u8], wanted: u16) -> usize {
+    data.chunks_exact(PACKET_SIZE)
+        .filter(|p| is_valid(p) && pid(p) == wanted)
+        .count()
+}
 
 pub fn is_valid(p: &[u8]) -> bool {
     p.len() == PACKET_SIZE && p[0] == SYNC

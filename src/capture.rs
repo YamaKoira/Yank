@@ -48,8 +48,8 @@ pub fn args(cfg: &Config, audio: Option<Format>) -> Vec<String> {
     ));
 
     if let Some(f) = audio {
-        // Raw PCM from audio.rs on stdin, stamped with arrival time so it
-        // stays in sync with the video over long runs.
+        // Raw PCM from audio.rs on stdin. audio.rs keeps it in step with the
+        // wall clock, so plain sample-count timestamps stay in sync.
         a.extend(strs(&[
             "-f",
             f.ffmpeg_name(),
@@ -59,8 +59,6 @@ pub fn args(cfg: &Config, audio: Option<Format>) -> Vec<String> {
             &f.channels.to_string(),
             "-thread_queue_size",
             "1024",
-            "-use_wallclock_as_timestamps",
-            "1",
             "-i",
             "pipe:0",
         ]));
@@ -85,10 +83,7 @@ pub fn args(cfg: &Config, audio: Option<Format>) -> Vec<String> {
     }
 
     if audio.is_some() {
-        // async: stretch/pad audio to its timestamps (absorbs clock drift).
         a.extend(strs(&[
-            "-af",
-            "aresample=async=1",
             "-c:a",
             "aac",
             "-b:a",

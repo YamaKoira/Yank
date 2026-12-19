@@ -39,6 +39,17 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// (video packets, audio packets), for the log.
+    pub fn packet_counts(&self) -> (usize, usize) {
+        let mut video = 0;
+        let mut audio = 0;
+        for part in self.chunks.iter().map(|c| c.as_slice()).chain([self.tail.as_slice()]) {
+            video += ts::count_pid(part, ts::VIDEO_PID);
+            audio += ts::count_pid(part, ts::AUDIO_PID);
+        }
+        (video, audio)
+    }
+
     pub fn bytes(&self) -> usize {
         self.header.len() + self.chunks.iter().map(|c| c.len()).sum::<usize>() + self.tail.len()
     }

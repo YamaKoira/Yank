@@ -2,7 +2,9 @@
 //! your speakers/headphones play), written as raw PCM into ffmpeg's stdin.
 //!
 //! Loopback delivers nothing while nothing is playing, so the writer pads
-//! silence by the wall clock to keep the audio stream continuous. If the
+//! silence by the wall clock to keep the audio stream continuous, and drops
+//! a packet if the sound card's clock runs ahead of the wall clock. That
+//! keeps audio and video in sync over days of recording. If the
 //! device goes away (headphones unplugged, default device switched), it
 //! keeps writing silence and reopens the new default device.
 
@@ -161,6 +163,12 @@ struct Pacer {
 
 impl Pacer {
     fn write(&mut self, data: &[u8], frames: u32) -> io::Result<()> {
+        // Sound card clock ahead of the wall clock by > 100 ms: skip this
+        // packet (a ~10 ms gap, rare: maybe once every half hour or so).
+        let rate = self.format.rate as u64;
+        if self.written > self.expected() + rate / 10 {
+            return Ok(());
+        }
         self.out.write_all(data)?;
         self.written += frames as u64;
         Ok(())
@@ -179,9 +187,14 @@ impl Pacer {
 
     /// If we're more than 100 ms behind the clock (nothing is playing),
     /// fill the gap with silence, leaving 20 ms of slack for late packets.
+    /// Frames that should have been written by now, by the wall clock.
+    fn expected(&self) -> u64 {
+        (self.start.elapsed().as_secs_f64() * self.format.rate as f64) as u64
+    }
+
     fn pad(&mut self) -> io::Result<()> {
         let rate = self.format.rate as u64;
-        let expected = (self.start.elapsed().as_secs_f64() * rate as f64) as u64;
+        let expected = self.expected();
         if expected > self.written + rate / 10 {
             self.silence(expected - self.written - rate / 50)?;
         }
