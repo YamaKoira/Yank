@@ -1,0 +1,164 @@
+//! Runs ffmpeg (ddagrab -> GPU encoder -> MPEG-TS on stdout) and feeds
+//! its output into the replay buffer. Restarts ffmpeg if it ever dies,
+//! so recording never silently stops.
+
+use std::io::{BufRead, BufReader, ErrorKind, Read};
+use std::os::windows::process::CommandExt;
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::buffer::Replay;
+use crate::config::Config;
+use crate::ts;
+use crate::winapi::CREATE_NO_WINDOW;
+
+pub fn spawn(cfg: Arc<Config>, replay: Arc<Replay>) {
+    thread::Builder::new()
+        .name("capture".into())
+        .spawn(move || supervise(&cfg, &replay))
+        .expect("could not start the capture thread");
+}
+
+fn strs(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// The ffmpeg command line for the 24/7 capture.
+pub fn args(cfg: &Config) -> Vec<String> {
+    let enc = cfg.encoder.trim();
+    // These take ddagrab's D3D11 frames straight from the GPU (no copy to RAM).
+    let gpu_encoder = enc.ends_with("_amf") || enc.ends_with("_nvenc");
+    let audio = cfg.audio_device.trim();
+
+    let mut a = strs(&["-hide_banner", "-nostdin", "-loglevel", "warning", "-f", "lavfi", "-i"]);
+    a.push(format!(
+        "ddagrab=output_idx={}:framerate={}:draw_mouse={}",
+        cfg.monitor, cfg.framerate, cfg.draw_mouse as u8
+    ));
+
+    if !audio.is_empty() {
+        a.extend(strs(&["-f", "dshow", "-audio_buffer_size", "50", "-i"]));
+        a.push(format!("audio={audio}"));
+    }
+
+    a.extend(strs(&["-map", "0:v"]));
+    if !audio.is_empty() {
+        a.extend(strs(&["-map", "1:a"]));
+    }
+
+    if !gpu_encoder {
+        // Software encoders need the frames downloaded from the GPU first.
+        a.extend(strs(&["-vf", "hwdownload,format=bgra"]));
+    }
+
+    // One keyframe per second = clips can start on any second.
+    let gop = cfg.framerate.to_string();
+    a.extend(strs(&["-c:v", enc, "-b:v", &cfg.bitrate, "-g", &gop]));
+    if gpu_encoder {
+        a.extend(strs(&["-rc", "cbr"]));
+    } else if enc == "libx264" {
+        a.extend(strs(&["-preset", "veryfast"]));
+    }
+
+    if !audio.is_empty() {
+        a.extend(strs(&["-c:a", "aac", "-b:a", &cfg.audio_bitrate]));
+    }
+
+    a.extend(cfg.extra_encoder_args.iter().cloned());
+
+    // Fixed PIDs so ts.rs knows which packets are video / PAT / PMT.
+    a.extend(strs(&[
+        "-f",
+        "mpegts",
+        "-mpegts_start_pid",
+        &ts::VIDEO_PID.to_string(),
+        "-mpegts_pmt_start_pid",
+        &ts::PMT_PID.to_string(),
+        "-flush_packets",
+        "1",
+        "pipe:1",
+    ]));
+    a
+}
+
+fn supervise(cfg: &Config, replay: &Replay) {
+    let args = args(cfg);
+    info!("capture: {} {}", cfg.ffmpeg, args.join(" "));
+
+    let mut quick_fails: u32 = 0;
+    loop {
+        let started = Instant::now();
+        match run_once(cfg, &args, replay) {
+            Ok(status) => warn!("capture ffmpeg exited ({status})"),
+            Err(e) => error!("could not run ffmpeg ({}): {e}", cfg.ffmpeg),
+        }
+        replay.clear();
+
+        if started.elapsed() > Duration::from_secs(60) {
+            quick_fails = 0;
+        } else {
+            quick_fails = (quick_fails + 1).min(5);
+        }
+        let wait = Duration::from_secs(1u64 << quick_fails); // 2, 4, 8 ... 32 s
+        warn!("restarting capture in {} s (buffer was cleared)", wait.as_secs());
+        thread::sleep(wait);
+    }
+}
+
+fn run_once(cfg: &Config, args: &[String], replay: &Replay) -> std::io::Result<ExitStatus> {
+    let mut child = Command::new(&cfg.ffmpeg)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()?;
+    info!("capture running (ffmpeg pid {})", child.id());
+
+    if let Some(err) = child.stderr.take() {
+        thread::spawn(move || {
+            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                let line = line.trim();
+                if !line.is_empty() {
+                    warn!("ffmpeg: {line}");
+                }
+            }
+        });
+    }
+
+    let mut out = child.stdout.take().expect("stdout is piped");
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut pending: Vec<u8> = Vec::with_capacity(128 * 1024);
+
+    loop {
+        let n = match out.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => {
+                warn!("reading ffmpeg output failed: {e}");
+                break;
+            }
+        };
+        pending.extend_from_slice(&buf[..n]);
+
+        // Stay aligned on the 0x47 sync byte.
+        if let Some(skip) = pending.iter().position(|&b| b == 0x47) {
+            pending.drain(..skip);
+        } else {
+            pending.clear();
+            continue;
+        }
+
+        let whole = pending.len() / ts::PACKET_SIZE * ts::PACKET_SIZE;
+        if whole > 0 {
+            replay.push(&pending[..whole]);
+            pending.drain(..whole);
+        }
+    }
+
+    let _ = child.kill();
+    child.wait()
+}

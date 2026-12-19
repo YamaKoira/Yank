@@ -1,0 +1,130 @@
+//! yank.toml next to the exe. Written with defaults on first run.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+pub const DEFAULT_TOML: &str = r#"# Yank config. Delete this file to get the defaults back.
+
+# ffmpeg executable: a name on PATH or a full path. Needs ffmpeg 6.1+ (ddagrab).
+ffmpeg = "ffmpeg"
+
+# Where clips are saved. Empty = %USERPROFILE%\Videos\Yank
+output_dir = ""
+
+# Hotkey that saves the replay. Modifiers: Ctrl, Alt, Shift, Win.
+# Keys: A-Z, 0-9, F1-F24, PrintScreen, Pause, ScrollLock, Insert, Delete,
+# Home, End, PageUp, PageDown, Space.
+hotkey = "Alt+F10"
+
+# Seconds of the past kept in RAM (and saved when you press the hotkey).
+buffer_seconds = 120
+
+# Monitor to record (0 = main screen).
+monitor = 0
+framerate = 60
+draw_mouse = true
+
+# Video encoder: h264_amf, hevc_amf, av1_amf, h264_nvenc, hevc_nvenc, libx264...
+encoder = "h264_amf"
+bitrate = "20M"
+
+# Optional DirectShow audio device, e.g. "Stereo Mix (Realtek(R) Audio)".
+# List them with: ffmpeg -list_devices true -f dshow -i dummy
+audio_device = ""
+audio_bitrate = "160k"
+
+# Extra ffmpeg arguments added after the encoder settings,
+# e.g. ["-quality", "quality"]
+extra_encoder_args = []
+"#;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub ffmpeg: String,
+    pub output_dir: String,
+    pub hotkey: String,
+    pub buffer_seconds: u32,
+    pub monitor: u32,
+    pub framerate: u32,
+    pub draw_mouse: bool,
+    pub encoder: String,
+    pub bitrate: String,
+    pub audio_device: String,
+    pub audio_bitrate: String,
+    pub extra_encoder_args: Vec<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            ffmpeg: "ffmpeg".into(),
+            output_dir: String::new(),
+            hotkey: "Alt+F10".into(),
+            buffer_seconds: 120,
+            monitor: 0,
+            framerate: 60,
+            draw_mouse: true,
+            encoder: "h264_amf".into(),
+            bitrate: "20M".into(),
+            audio_device: String::new(),
+            audio_bitrate: "160k".into(),
+            extra_encoder_args: Vec::new(),
+        }
+    }
+}
+
+pub fn load(path: &Path) -> Result<Config, String> {
+    if !path.exists() {
+        fs::write(path, DEFAULT_TOML)
+            .map_err(|e| format!("can't write default config {}: {e}", path.display()))?;
+        info!("wrote default config to {}", path.display());
+    }
+    let text = fs::read_to_string(path)
+        .map_err(|e| format!("can't read {}: {e}", path.display()))?;
+    let cfg: Config =
+        toml::from_str(&text).map_err(|e| format!("{} is not valid: {e}", path.display()))?;
+    cfg.validate()?;
+    Ok(cfg)
+}
+
+impl Config {
+    fn validate(&self) -> Result<(), String> {
+        if !(5..=3600).contains(&self.buffer_seconds) {
+            return Err("buffer_seconds must be between 5 and 3600".into());
+        }
+        if !(1..=240).contains(&self.framerate) {
+            return Err("framerate must be between 1 and 240".into());
+        }
+        if self.encoder.trim().is_empty() {
+            return Err("encoder can't be empty".into());
+        }
+        Ok(())
+    }
+
+    pub fn output_dir(&self) -> PathBuf {
+        let dir = self.output_dir.trim();
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+        std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("Videos")
+            .join("Yank")
+    }
+
+    /// "20M" -> 20_000_000. Only used for the RAM estimate.
+    pub fn bitrate_bps(&self) -> Option<u64> {
+        let s = self.bitrate.trim();
+        let (num, mul) = match s.chars().last()? {
+            'k' | 'K' => (&s[..s.len() - 1], 1e3),
+            'm' | 'M' => (&s[..s.len() - 1], 1e6),
+            'g' | 'G' => (&s[..s.len() - 1], 1e9),
+            _ => (s, 1.0),
+        };
+        num.trim().parse::<f64>().ok().map(|n| (n * mul) as u64)
+    }
+}
