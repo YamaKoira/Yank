@@ -19,6 +19,7 @@ pub enum Command {
     None,
     Save,
     OpenFolder,
+    OpenConfig,
     OpenLog,
     Reload,
     Quit,
@@ -29,6 +30,7 @@ const ID_FOLDER: usize = 2;
 const ID_LOG: usize = 3;
 const ID_RELOAD: usize = 4;
 const ID_QUIT: usize = 5;
+const ID_CONFIG: usize = 6;
 const ID_TITLE: usize = 100;
 
 fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
@@ -73,6 +75,7 @@ pub fn menu(hwnd: HWND) -> Command {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, ID_SAVE, w!("Save clip"));
         let _ = AppendMenuW(menu, MF_STRING, ID_FOLDER, w!("Open clips folder"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_CONFIG, w!("Open config"));
         let _ = AppendMenuW(menu, MF_STRING, ID_LOG, w!("Open log"));
         let _ = AppendMenuW(menu, MF_STRING, ID_RELOAD, w!("Reload config"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
@@ -98,6 +101,7 @@ pub fn menu(hwnd: HWND) -> Command {
         match picked {
             ID_SAVE => Command::Save,
             ID_FOLDER => Command::OpenFolder,
+            ID_CONFIG => Command::OpenConfig,
             ID_LOG => Command::OpenLog,
             ID_RELOAD => Command::Reload,
             ID_QUIT => Command::Quit,

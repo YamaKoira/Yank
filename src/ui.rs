@@ -190,6 +190,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 WM_RBUTTONUP | WM_CONTEXTMENU => match tray::menu(hwnd) {
                     tray::Command::Save => app::save_clip(),
                     tray::Command::OpenFolder => app::open_clips_folder(),
+                    tray::Command::OpenConfig => app::open_config(),
                     tray::Command::OpenLog => app::open_log(),
                     tray::Command::Reload => reload(hwnd),
                     tray::Command::Quit => {

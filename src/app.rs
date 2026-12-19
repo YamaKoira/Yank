@@ -86,9 +86,37 @@ pub fn open_log() {
     open(&log_path());
 }
 
-fn open(path: &std::path::Path) {
+/// yank.toml in its default program, or Notepad if .toml has none.
+/// Recreates the file with defaults if it was deleted.
+pub fn open_config() {
+    let path = config_path();
+    if !path.exists() {
+        if let Err(e) = std::fs::write(&path, config::DEFAULT_TOML) {
+            ui::alert(format!("Can't create yank.toml\n{e}"));
+            return;
+        }
+        info!("wrote default config to {}", path.display());
+    }
+    if !open(&path) {
+        let file = HSTRING::from(path.as_os_str());
+        unsafe {
+            ShellExecuteW(
+                HWND::default(),
+                w!("open"),
+                w!("notepad.exe"),
+                &file,
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+}
+
+/// Open a file or folder like double-clicking it. False if Windows
+/// couldn't (e.g. no program for that file type).
+fn open(path: &std::path::Path) -> bool {
     let target = HSTRING::from(path.as_os_str());
-    unsafe {
+    let result = unsafe {
         ShellExecuteW(
             HWND::default(),
             w!("open"),
@@ -96,8 +124,10 @@ fn open(path: &std::path::Path) {
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
-        );
-    }
+        )
+    };
+    // ShellExecute returns a value > 32 on success.
+    result.0 as isize > 32
 }
 
 /// Re-read yank.toml and apply it. Recording restarts (buffer cleared).
