@@ -54,6 +54,9 @@ audio_bitrate = "160k"
 
 # Show a small notification when a clip is saved (errors always show).
 notifications = true
+# Corner: "top left", "top right", "bottom right" or "bottom left"
+# (or 1, 2, 3, 4 in that order).
+notification_position = "bottom right"
 
 # Start Yank when you log in to Windows.
 start_with_windows = false
@@ -81,6 +84,8 @@ pub struct Config {
     pub audio_bitrate: String,
     pub extra_encoder_args: Vec<String>,
     pub notifications: bool,
+    #[serde(deserialize_with = "string_or_number")]
+    pub notification_position: String,
     pub start_with_windows: bool,
     /// Anything not known (old or misspelled settings), warned about on load.
     #[serde(flatten)]
@@ -105,10 +110,30 @@ impl Default for Config {
             audio_bitrate: "160k".into(),
             extra_encoder_args: Vec::new(),
             notifications: true,
+            notification_position: "bottom right".into(),
             start_with_windows: false,
             unknown: BTreeMap::new(),
         }
     }
+}
+
+/// Accept both `"bottom right"` and a bare number like `4`.
+fn string_or_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    match toml::Value::deserialize(d)? {
+        toml::Value::String(s) => Ok(s),
+        toml::Value::Integer(n) => Ok(n.to_string()),
+        other => Err(serde::de::Error::custom(format!(
+            "expected a corner name or 1-4, got {other}"
+        ))),
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomRight,
+    BottomLeft,
 }
 
 static CURRENT: RwLock<Option<Arc<Config>>> = RwLock::new(None);
@@ -157,10 +182,32 @@ impl Config {
         if self.audio == "apps" && self.audio_apps.iter().all(|a| a.trim().is_empty()) {
             return Err("audio = \"apps\" needs at least one program in audio_apps".into());
         }
+        if self.corner().is_none() {
+            return Err(format!(
+                "notification_position \"{}\" isn't a corner: use \"top left\", \"top right\", \"bottom right\" or \"bottom left\" (or 1-4)",
+                self.notification_position
+            ));
+        }
         if self.encoder.trim().is_empty() {
             return Err("encoder can't be empty".into());
         }
         Ok(())
+    }
+
+    /// Where notifications go.
+    pub fn corner(&self) -> Option<Corner> {
+        let p = self
+            .notification_position
+            .trim()
+            .to_lowercase()
+            .replace(['-', '_'], " ");
+        Some(match p.split_whitespace().collect::<Vec<_>>().join(" ").as_str() {
+            "top left" | "1" => Corner::TopLeft,
+            "top right" | "2" => Corner::TopRight,
+            "bottom right" | "3" => Corner::BottomRight,
+            "bottom left" | "4" => Corner::BottomLeft,
+            _ => return None,
+        })
     }
 
     pub fn output_dir(&self) -> PathBuf {

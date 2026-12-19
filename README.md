@@ -11,7 +11,7 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 - When you press the hotkey (default **Alt+F10**), the buffer is remuxed (no re-encode) to `Videos\Yank\Yank_YYYY-MM-DD_HH-MM-SS.mp4`. It beeps when done.
 - If ffmpeg dies, Yank restarts it on its own. Everything goes to `yank.log` next to the exe.
 - Runs in the tray, no console window. Right-click the icon: Save clip, Open clips folder, Open log, Reload config, Quit. Double-click opens the clips folder.
-- A small fading notification shows when a clip is saved (`notifications = false` turns it off; errors always show).
+- A small fading notification shows when a clip is saved (`notifications = false` turns it off; errors always show). `notification_position` picks the corner: "top left", "top right", "bottom right" or "bottom left", or 1-4 in that order. The notification window only exists while it's on screen.
 - `start_with_windows = true` adds Yank to your login programs (per-user Run key); `false` removes it again.
 - Only one Yank runs at a time.
 

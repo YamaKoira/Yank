@@ -1,9 +1,14 @@
-//! Notifications: white text on a see-through black box, bottom-right
-//! above the taskbar. Fades in, stays a moment, fades out. Clicks go
-//! through it and it never takes focus.
+//! Notifications: white text on a see-through black box in a corner of
+//! the screen (notification_position). Fades in, stays a moment, fades
+//! out. Clicks go through it and it never takes focus.
+//!
+//! The window only exists while it's on screen: a hidden click-through
+//! topmost window sitting around all the time looks like a cheat overlay
+//! to some anti-cheats, so it's created per notification and destroyed
+//! after the fade.
 
 use std::cell::RefCell;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -13,12 +18,14 @@ use windows::Win32::Graphics::Gdi::{
     DT_WORDBREAK, HBRUSH, HFONT, HGDIOBJ, PAINTSTRUCT, TRANSPARENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, GetClientRect, KillTimer, RegisterClassW,
-    SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
-    HMENU, HWND_TOPMOST, LWA_ALPHA, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, KillTimer, RegisterClassW,
+    SetLayeredWindowAttributes, SetTimer, SetWindowPos, SystemParametersInfoW, HMENU,
+    HWND_TOPMOST, LWA_ALPHA, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
+
+use crate::config::{self, Corner};
 
 const FADE_IN: f32 = 0.15;
 const HOLD: f32 = 2.5;
@@ -35,16 +42,19 @@ const MAX_TEXT_WIDTH: i32 = 440;
 const FONT_PX: i32 = 18;
 
 struct Toast {
-    hwnd: HWND,
+    instance: HINSTANCE,
     font: HFONT,
+    /// Only while a notification is on screen.
+    hwnd: Option<HWND>,
     text: Vec<u16>,
-    shown_at: Option<Instant>,
+    shown_at: Instant,
 }
 
 thread_local! {
     static TOAST: RefCell<Option<Toast>> = const { RefCell::new(None) };
 }
 
+/// Register the window class and make the font. No window yet.
 pub fn init(instance: HINSTANCE) {
     unsafe {
         let class = WNDCLASSW {
@@ -54,27 +64,6 @@ pub fn init(instance: HINSTANCE) {
             ..Default::default()
         };
         RegisterClassW(&class);
-
-        let hwnd = match CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-            w!("YankToast"),
-            w!("Yank"),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            HWND::default(),
-            HMENU::default(),
-            instance,
-            None,
-        ) {
-            Ok(h) => h,
-            Err(e) => {
-                warn!("notifications unavailable: {e}");
-                return;
-            }
-        };
 
         let font = CreateFontW(
             -FONT_PX,
@@ -95,32 +84,66 @@ pub fn init(instance: HINSTANCE) {
 
         TOAST.with(|t| {
             *t.borrow_mut() = Some(Toast {
-                hwnd,
+                instance,
                 font,
+                hwnd: None,
                 text: Vec::new(),
-                shown_at: None,
+                shown_at: Instant::now(),
             })
         });
+    }
+}
+
+fn create_window(instance: HINSTANCE) -> Option<HWND> {
+    unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+            w!("YankToast"),
+            w!("Yank"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            HWND::default(),
+            HMENU::default(),
+            instance,
+            None,
+        )
+        .map_err(|e| warn!("notification window failed: {e}"))
+        .ok()
     }
 }
 
 pub fn show(text: &str) {
     // Update state first; Win32 calls happen after the borrow ends,
     // because they can call back into toast_proc.
-    let Some((hwnd, font, mut text)) = TOAST.with(|t| {
+    let Some((existing, instance, font, mut text)) = TOAST.with(|t| {
         let mut t = t.borrow_mut();
         let toast = t.as_mut()?;
         toast.text = text.encode_utf16().collect();
-        let already_visible = toast.shown_at.is_some();
         // A new message while one is showing: skip the fade-in.
-        toast.shown_at = Some(if already_visible {
-            Instant::now() - std::time::Duration::from_secs_f32(FADE_IN)
+        toast.shown_at = if toast.hwnd.is_some() {
+            Instant::now() - Duration::from_secs_f32(FADE_IN)
         } else {
             Instant::now()
-        });
-        Some((toast.hwnd, toast.font, toast.text.clone()))
+        };
+        Some((toast.hwnd, toast.instance, toast.font, toast.text.clone()))
     }) else {
         return;
+    };
+
+    let hwnd = match existing {
+        Some(h) => h,
+        None => {
+            let Some(h) = create_window(instance) else { return };
+            TOAST.with(|t| {
+                if let Some(t) = t.borrow_mut().as_mut() {
+                    t.hwnd = Some(h);
+                }
+            });
+            h
+        }
     };
 
     unsafe {
@@ -140,6 +163,7 @@ pub fn show(text: &str) {
         let width = rect.right + 2 * PAD_X;
         let height = rect.bottom + 2 * PAD_Y;
 
+        // The screen minus the taskbar.
         let mut work = RECT::default();
         let _ = SystemParametersInfoW(
             SPI_GETWORKAREA,
@@ -147,8 +171,17 @@ pub fn show(text: &str) {
             Some(&mut work as *mut RECT as *mut _),
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         );
-        let x = work.right - width - MARGIN;
-        let y = work.bottom - height - MARGIN;
+        let corner = config::current().corner().unwrap_or(Corner::BottomRight);
+        let left = work.left + MARGIN;
+        let right = work.right - width - MARGIN;
+        let top = work.top + MARGIN;
+        let bottom = work.bottom - height - MARGIN;
+        let (x, y) = match corner {
+            Corner::TopLeft => (left, top),
+            Corner::TopRight => (right, top),
+            Corner::BottomRight => (right, bottom),
+            Corner::BottomLeft => (left, bottom),
+        };
 
         let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), current_alpha(), LWA_ALPHA);
         let _ = SetWindowPos(
@@ -165,15 +198,17 @@ pub fn show(text: &str) {
     }
 }
 
-/// Opacity for the current moment, or 0 once it's over.
-fn current_alpha() -> u8 {
-    let elapsed = TOAST.with(|t| {
+fn elapsed() -> f32 {
+    TOAST.with(|t| {
         t.borrow()
             .as_ref()
-            .and_then(|t| t.shown_at)
-            .map(|s| s.elapsed().as_secs_f32())
-    });
-    let Some(t) = elapsed else { return 0 };
+            .map_or(f32::MAX, |t| t.shown_at.elapsed().as_secs_f32())
+    })
+}
+
+/// Opacity for the current moment.
+fn current_alpha() -> u8 {
+    let t = elapsed();
     let level = if t < FADE_IN {
         t / FADE_IN
     } else if t < FADE_IN + HOLD {
@@ -186,15 +221,6 @@ fn current_alpha() -> u8 {
     (level.clamp(0.0, 1.0) * MAX_ALPHA) as u8
 }
 
-fn finished() -> bool {
-    TOAST.with(|t| {
-        t.borrow()
-            .as_ref()
-            .and_then(|t| t.shown_at)
-            .is_none_or(|s| s.elapsed().as_secs_f32() >= FADE_IN + HOLD + FADE_OUT)
-    })
-}
-
 unsafe extern "system" fn toast_proc(
     hwnd: HWND,
     msg: u32,
@@ -203,14 +229,15 @@ unsafe extern "system" fn toast_proc(
 ) -> LRESULT {
     match msg {
         WM_TIMER => {
-            if finished() {
+            if elapsed() >= FADE_IN + HOLD + FADE_OUT {
+                // Done: the window goes away completely.
                 let _ = KillTimer(hwnd, TIMER_ID);
-                let _ = ShowWindow(hwnd, SW_HIDE);
                 TOAST.with(|t| {
                     if let Some(t) = t.borrow_mut().as_mut() {
-                        t.shown_at = None;
+                        t.hwnd = None;
                     }
                 });
+                let _ = DestroyWindow(hwnd);
             } else {
                 let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), current_alpha(), LWA_ALPHA);
             }
