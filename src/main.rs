@@ -2,7 +2,8 @@
 //!
 //! Records the screen 24/7 into a RAM ring buffer (ffmpeg does the GPU
 //! capture + encode, Yank just keeps the last N seconds) and saves the
-//! buffer as an .mp4 when the hotkey is pressed.
+//! buffer as an .mp4 when the hotkey is pressed. Desktop audio comes from
+//! WASAPI loopback (audio.rs) and is fed to ffmpeg through its stdin.
 
 #[cfg(not(windows))]
 compile_error!("Yank 0.1.0 is Windows-only for now.");
@@ -10,6 +11,7 @@ compile_error!("Yank 0.1.0 is Windows-only for now.");
 #[macro_use]
 mod logging;
 
+mod audio;
 mod buffer;
 mod capture;
 mod config;

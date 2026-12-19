@@ -1,6 +1,6 @@
 [package]
 name = "yank"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 description = "Yank a clip from the past: always-on replay recorder for Windows"
 license = "MIT"
@@ -8,6 +8,11 @@ license = "MIT"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Com",
+] }
 
 [profile.release]
 opt-level = 3

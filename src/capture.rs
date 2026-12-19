@@ -5,10 +5,12 @@
 use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::os::windows::process::CommandExt;
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::audio::{self, Format};
 use crate::buffer::Replay;
 use crate::config::Config;
 use crate::ts;
@@ -26,7 +28,7 @@ fn strs(v: &[&str]) -> Vec<String> {
 }
 
 /// The ffmpeg command line for the 24/7 capture.
-pub fn args(cfg: &Config) -> Vec<String> {
+pub fn args(cfg: &Config, audio: Option<Format>) -> Vec<String> {
     let enc = cfg.encoder.trim();
     let gpu_encoder = enc.ends_with("_amf") || enc.ends_with("_nvenc");
     // NVENC takes ddagrab's D3D11 frames straight from the GPU. AMF fails on
@@ -38,7 +40,6 @@ pub fn args(cfg: &Config) -> Vec<String> {
         "none" => None,
         custom => Some(custom),
     };
-    let audio = cfg.audio_device.trim();
 
     let mut a = strs(&["-hide_banner", "-nostdin", "-loglevel", "warning", "-f", "lavfi", "-i"]);
     a.push(format!(
@@ -46,13 +47,27 @@ pub fn args(cfg: &Config) -> Vec<String> {
         cfg.monitor, cfg.framerate, cfg.draw_mouse as u8
     ));
 
-    if !audio.is_empty() {
-        a.extend(strs(&["-f", "dshow", "-audio_buffer_size", "50", "-i"]));
-        a.push(format!("audio={audio}"));
+    if let Some(f) = audio {
+        // Raw PCM from audio.rs on stdin, stamped with arrival time so it
+        // stays in sync with the video over long runs.
+        a.extend(strs(&[
+            "-f",
+            f.ffmpeg_name(),
+            "-ar",
+            &f.rate.to_string(),
+            "-ac",
+            &f.channels.to_string(),
+            "-thread_queue_size",
+            "1024",
+            "-use_wallclock_as_timestamps",
+            "1",
+            "-i",
+            "pipe:0",
+        ]));
     }
 
     a.extend(strs(&["-map", "0:v"]));
-    if !audio.is_empty() {
+    if audio.is_some() {
         a.extend(strs(&["-map", "1:a"]));
     }
 
@@ -69,8 +84,18 @@ pub fn args(cfg: &Config) -> Vec<String> {
         a.extend(strs(&["-preset", "veryfast"]));
     }
 
-    if !audio.is_empty() {
-        a.extend(strs(&["-c:a", "aac", "-b:a", &cfg.audio_bitrate]));
+    if audio.is_some() {
+        // async: stretch/pad audio to its timestamps (absorbs clock drift).
+        a.extend(strs(&[
+            "-af",
+            "aresample=async=1",
+            "-c:a",
+            "aac",
+            "-b:a",
+            &cfg.audio_bitrate,
+            "-ac",
+            "2",
+        ]));
     }
 
     a.extend(cfg.extra_encoder_args.iter().cloned());
@@ -91,13 +116,18 @@ pub fn args(cfg: &Config) -> Vec<String> {
 }
 
 fn supervise(cfg: &Config, replay: &Replay) {
-    let args = args(cfg);
-    info!("capture: {} {}", cfg.ffmpeg, args.join(" "));
-
+    let mut last_args: Vec<String> = Vec::new();
     let mut quick_fails: u32 = 0;
     loop {
+        let audio = desktop_audio(cfg);
+        let args = args(cfg, audio);
+        if args != last_args {
+            info!("capture: {} {}", cfg.ffmpeg, args.join(" "));
+            last_args = args.clone();
+        }
+
         let started = Instant::now();
-        match run_once(cfg, &args, replay) {
+        match run_once(cfg, &args, replay, audio) {
             Ok(status) => warn!("capture ffmpeg exited ({status})"),
             Err(e) => error!("could not run ffmpeg ({}): {e}", cfg.ffmpeg),
         }
@@ -114,10 +144,31 @@ fn supervise(cfg: &Config, replay: &Replay) {
     }
 }
 
-fn run_once(cfg: &Config, args: &[String], replay: &Replay) -> std::io::Result<ExitStatus> {
+fn desktop_audio(cfg: &Config) -> Option<Format> {
+    if cfg.audio != "system" {
+        return None;
+    }
+    match audio::mix_format() {
+        Ok(f) => {
+            info!("desktop audio: {f}");
+            Some(f)
+        }
+        Err(e) => {
+            warn!("no desktop audio this run ({e}), recording video only");
+            None
+        }
+    }
+}
+
+fn run_once(
+    cfg: &Config,
+    args: &[String],
+    replay: &Replay,
+    audio: Option<Format>,
+) -> std::io::Result<ExitStatus> {
     let mut child = Command::new(&cfg.ffmpeg)
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if audio.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
@@ -135,11 +186,19 @@ fn run_once(cfg: &Config, args: &[String], replay: &Replay) -> std::io::Result<E
         });
     }
 
+    let restart = Arc::new(AtomicBool::new(false));
+    if let (Some(format), Some(stdin)) = (audio, child.stdin.take()) {
+        audio::spawn(stdin, format, restart.clone());
+    }
+
     let mut out = child.stdout.take().expect("stdout is piped");
     let mut buf = vec![0u8; 64 * 1024];
     let mut pending: Vec<u8> = Vec::with_capacity(128 * 1024);
 
     loop {
+        if restart.load(Ordering::SeqCst) {
+            break;
+        }
         let n = match out.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,

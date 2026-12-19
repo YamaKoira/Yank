@@ -1,5 +1,6 @@
 //! yank.toml next to the exe. Written with defaults on first run.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -36,9 +37,9 @@ bitrate = "20M"
 # "none" = no filter at all.
 video_filter = ""
 
-# Optional DirectShow audio device, e.g. "Stereo Mix (Realtek(R) Audio)".
-# List them with: ffmpeg -list_devices true -f dshow -i dummy
-audio_device = ""
+# Desktop audio: "system" records what your default speakers/headphones
+# play (follows the default device if you switch it), "off" = silent clips.
+audio = "system"
 audio_bitrate = "160k"
 
 # Extra ffmpeg arguments added after the encoder settings,
@@ -47,7 +48,7 @@ extra_encoder_args = []
 "#;
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Config {
     pub ffmpeg: String,
     pub output_dir: String,
@@ -59,9 +60,12 @@ pub struct Config {
     pub encoder: String,
     pub bitrate: String,
     pub video_filter: String,
-    pub audio_device: String,
+    pub audio: String,
     pub audio_bitrate: String,
     pub extra_encoder_args: Vec<String>,
+    /// Anything not known (old or misspelled settings), warned about on load.
+    #[serde(flatten)]
+    pub unknown: BTreeMap<String, toml::Value>,
 }
 
 impl Default for Config {
@@ -77,9 +81,10 @@ impl Default for Config {
             encoder: "h264_amf".into(),
             bitrate: "20M".into(),
             video_filter: String::new(),
-            audio_device: String::new(),
+            audio: "system".into(),
             audio_bitrate: "160k".into(),
             extra_encoder_args: Vec::new(),
+            unknown: BTreeMap::new(),
         }
     }
 }
@@ -94,6 +99,9 @@ pub fn load(path: &Path) -> Result<Config, String> {
         .map_err(|e| format!("can't read {}: {e}", path.display()))?;
     let cfg: Config =
         toml::from_str(&text).map_err(|e| format!("{} is not valid: {e}", path.display()))?;
+    for key in cfg.unknown.keys() {
+        warn!("{}: unknown setting \"{key}\" ignored", path.display());
+    }
     cfg.validate()?;
     Ok(cfg)
 }
@@ -105,6 +113,9 @@ impl Config {
         }
         if !(1..=240).contains(&self.framerate) {
             return Err("framerate must be between 1 and 240".into());
+        }
+        if !matches!(self.audio.as_str(), "system" | "off") {
+            return Err("audio must be \"system\" or \"off\"".into());
         }
         if self.encoder.trim().is_empty() {
             return Err("encoder can't be empty".into());
