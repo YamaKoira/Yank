@@ -24,6 +24,7 @@ mod config;
 mod hotkey;
 mod procs;
 mod save;
+mod screenshot;
 mod toast;
 mod tray;
 mod ts;

@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
@@ -23,9 +24,12 @@ pub const WM_TRAY: u32 = WM_APP + 1;
 /// A notification from another thread; lParam is a Box<String>.
 const WM_NOTIFY_TEXT: u32 = WM_APP + 2;
 
-const HOTKEY_ID: i32 = 1;
+const HOTKEY_SAVE: i32 = 1;
+const HOTKEY_SCREENSHOT: i32 = 2;
 
 static MAIN_HWND: AtomicUsize = AtomicUsize::new(0);
+/// Notifications sent before the window exists (e.g. ffmpeg missing).
+static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 thread_local! {
     /// Explorer broadcasts this after it restarts: re-add the tray icon.
@@ -62,6 +66,7 @@ pub fn alert(text: String) {
 fn post_text(text: String) {
     let raw = MAIN_HWND.load(Ordering::SeqCst);
     if raw == 0 {
+        PENDING.lock().unwrap_or_else(|e| e.into_inner()).push(text);
         return;
     }
     let hwnd = HWND(raw as *mut _);
@@ -119,13 +124,20 @@ pub fn run() {
 
         toast::init(instance);
         tray::add(hwnd);
-        register_hotkey(hwnd);
+        register_hotkeys(hwnd);
 
         let cfg = config::current();
-        notify(format!(
-            "Yank is recording\n{} saves the last {} s",
+        let mut hello = format!(
+            "Yank is recording\n{}: save the last {} s",
             cfg.hotkey, cfg.buffer_seconds
-        ));
+        );
+        if !cfg.screenshot_hotkey.trim().is_empty() {
+            hello += &format!("\n{}: screenshot", cfg.screenshot_hotkey.trim());
+        }
+        notify(hello);
+        for text in std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner())) {
+            post_text(text);
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
@@ -138,13 +150,25 @@ pub fn run() {
     }
 }
 
-/// (Re)register the save hotkey from the current config.
-fn register_hotkey(hwnd: HWND) {
+/// (Re)register both hotkeys from the current config.
+fn register_hotkeys(hwnd: HWND) {
     let cfg = config::current();
-    unsafe {
-        let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+    register_one(hwnd, HOTKEY_SAVE, &cfg.hotkey, "Save from the tray menu");
+    let shot = cfg.screenshot_hotkey.trim();
+    if shot.is_empty() {
+        unsafe {
+            let _ = UnregisterHotKey(hwnd, HOTKEY_SCREENSHOT);
+        }
+    } else {
+        register_one(hwnd, HOTKEY_SCREENSHOT, shot, "Take one from the tray menu");
     }
-    let key = match hotkey::parse(&cfg.hotkey) {
+}
+
+fn register_one(hwnd: HWND, id: i32, text: &str, fallback: &str) {
+    unsafe {
+        let _ = UnregisterHotKey(hwnd, id);
+    }
+    let key = match hotkey::parse(text) {
         Ok(k) => k,
         Err(e) => {
             error!("{e}");
@@ -153,21 +177,20 @@ fn register_hotkey(hwnd: HWND) {
         }
     };
     let mods = HOT_KEY_MODIFIERS(key.modifiers | winapi::MOD_NOREPEAT);
-    if let Err(e) = unsafe { RegisterHotKey(hwnd, HOTKEY_ID, mods, key.vk) } {
-        error!("could not register hotkey {}: {e}", cfg.hotkey);
+    if let Err(e) = unsafe { RegisterHotKey(hwnd, id, mods, key.vk) } {
+        error!("could not register hotkey {text}: {e}");
         alert(format!(
-            "{} is taken by another program\nSave from the tray menu, or change the hotkey",
-            cfg.hotkey
+            "{text} is taken by another program\n{fallback}, or change the hotkey"
         ));
     } else {
-        info!("hotkey {} registered", cfg.hotkey);
+        info!("hotkey {text} registered");
     }
 }
 
 fn reload(hwnd: HWND) {
     match app::reload_config() {
         Ok(()) => {
-            register_hotkey(hwnd);
+            register_hotkeys(hwnd);
             notify("Config reloaded\nRecording restarted".into());
         }
         Err(e) => {
@@ -180,8 +203,10 @@ fn reload(hwnd: HWND) {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_HOTKEY => {
-            if wparam.0 as i32 == HOTKEY_ID {
-                app::save_clip();
+            match wparam.0 as i32 {
+                HOTKEY_SAVE => app::save_clip(),
+                HOTKEY_SCREENSHOT => app::take_screenshot(),
+                _ => {}
             }
             LRESULT(0)
         }
@@ -189,6 +214,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match (lparam.0 & 0xFFFF) as u32 {
                 WM_RBUTTONUP | WM_CONTEXTMENU => match tray::menu(hwnd) {
                     tray::Command::Save => app::save_clip(),
+                    tray::Command::Screenshot => app::take_screenshot(),
                     tray::Command::OpenFolder => app::open_clips_folder(),
                     tray::Command::OpenConfig => app::open_config(),
                     tray::Command::OpenLog => app::open_log(),

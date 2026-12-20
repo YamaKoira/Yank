@@ -142,7 +142,9 @@ impl Replay {
 impl Inner {
     fn finish_current(&mut self) {
         let keep = self.keep;
-        if let Some(c) = self.current.take() {
+        if let Some(mut c) = self.current.take() {
+            // Capacity was guessed up front; give the extra back.
+            c.data.shrink_to_fit();
             self.last_chunk_size = c.data.len();
             self.done.push_back(Chunk {
                 start: c.start,

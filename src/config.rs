@@ -17,10 +17,20 @@ ffmpeg = "ffmpeg"
 # (in double quotes every \ would have to be written as \\).
 output_dir = ""
 
-# Hotkey that saves the replay. Modifiers: Ctrl, Alt, Shift, Win.
+# Clip format: "mp4", "mkv" or "mov" (same video/audio inside, no re-encode).
+clip_format = "mp4"
+
+# Hotkeys. Modifiers: Ctrl, Alt, Shift, Win.
 # Keys: A-Z, 0-9, F1-F24, PrintScreen, Pause, ScrollLock, Insert, Delete,
 # Home, End, PageUp, PageDown, Space.
 hotkey = "Alt+F10"
+# Screenshot of the recorded monitor. "" = no screenshot hotkey.
+screenshot_hotkey = "Ctrl+Shift+I"
+
+# Screenshot format: "png" (lossless) or "jpg" (smaller).
+screenshot_format = "png"
+# Where screenshots go. Empty = the same folder as the clips.
+screenshot_dir = ""
 
 # Seconds of the past kept in RAM (and saved when you press the hotkey).
 buffer_seconds = 120
@@ -72,6 +82,10 @@ pub struct Config {
     pub ffmpeg: String,
     pub output_dir: String,
     pub hotkey: String,
+    pub clip_format: String,
+    pub screenshot_hotkey: String,
+    pub screenshot_format: String,
+    pub screenshot_dir: String,
     pub buffer_seconds: u32,
     pub monitor: u32,
     pub framerate: u32,
@@ -98,6 +112,10 @@ impl Default for Config {
             ffmpeg: "ffmpeg".into(),
             output_dir: String::new(),
             hotkey: "Alt+F10".into(),
+            clip_format: "mp4".into(),
+            screenshot_hotkey: "Ctrl+Shift+I".into(),
+            screenshot_format: "png".into(),
+            screenshot_dir: String::new(),
             buffer_seconds: 120,
             monitor: 0,
             framerate: 60,
@@ -159,8 +177,9 @@ pub fn load(path: &Path) -> Result<Config, String> {
     }
     let text = fs::read_to_string(path)
         .map_err(|e| format!("can't read {}: {e}", path.display()))?;
-    let cfg: Config =
+    let mut cfg: Config =
         toml::from_str(&text).map_err(|e| format!("{} is not valid: {e}", path.display()))?;
+    cfg.normalize();
     for key in cfg.unknown.keys() {
         warn!("{}: unknown setting \"{key}\" ignored", path.display());
     }
@@ -169,7 +188,38 @@ pub fn load(path: &Path) -> Result<Config, String> {
 }
 
 impl Config {
+    /// Case and spelling variants: "MKV" -> "mkv", "jpeg" -> "jpg".
+    fn normalize(&mut self) {
+        self.clip_format = self.clip_format.trim().trim_start_matches('.').to_lowercase();
+        self.screenshot_format = self
+            .screenshot_format
+            .trim()
+            .trim_start_matches('.')
+            .to_lowercase();
+        if self.screenshot_format == "jpeg" {
+            self.screenshot_format = "jpg".into();
+        }
+        self.audio = self.audio.trim().to_lowercase();
+    }
+
     fn validate(&self) -> Result<(), String> {
+        if !matches!(self.clip_format.as_str(), "mp4" | "mkv" | "mov") {
+            return Err(format!(
+                "clip_format \"{}\" isn't supported: use \"mp4\", \"mkv\" or \"mov\"",
+                self.clip_format
+            ));
+        }
+        if !matches!(self.screenshot_format.as_str(), "png" | "jpg") {
+            return Err(format!(
+                "screenshot_format \"{}\" isn't supported: use \"png\" or \"jpg\"",
+                self.screenshot_format
+            ));
+        }
+        crate::hotkey::parse(&self.hotkey).map_err(|e| format!("hotkey: {e}"))?;
+        if !self.screenshot_hotkey.trim().is_empty() {
+            crate::hotkey::parse(&self.screenshot_hotkey)
+                .map_err(|e| format!("screenshot_hotkey: {e}"))?;
+        }
         if !(5..=3600).contains(&self.buffer_seconds) {
             return Err("buffer_seconds must be between 5 and 3600".into());
         }
@@ -208,6 +258,15 @@ impl Config {
             "bottom left" | "4" => Corner::BottomLeft,
             _ => return None,
         })
+    }
+
+    pub fn screenshot_dir(&self) -> PathBuf {
+        let dir = self.screenshot_dir.trim();
+        if dir.is_empty() {
+            self.output_dir()
+        } else {
+            PathBuf::from(dir)
+        }
     }
 
     pub fn output_dir(&self) -> PathBuf {

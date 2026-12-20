@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use crate::audio::{self, Format, Source};
 use crate::buffer::Replay;
 use crate::config::{self, Config};
-use crate::ts;
+use crate::{ts, ui};
 use crate::winapi::CREATE_NO_WINDOW;
 
 /// Set by Reload config: restart ffmpeg with the new settings.
@@ -120,6 +120,8 @@ pub fn args(cfg: &Config, audio: Option<Format>) -> Vec<String> {
 fn supervise(replay: &Replay) {
     let mut last_args: Vec<String> = Vec::new();
     let mut quick_fails: u32 = 0;
+    // Recording is down (told the user); cleared when data flows again.
+    let mut failing = false;
     loop {
         let cfg = config::current();
         let cfg = cfg.as_ref();
@@ -131,17 +133,31 @@ fn supervise(replay: &Replay) {
         }
 
         let started = Instant::now();
-        match run_once(cfg, &args, replay, audio) {
+        let reason = match run_once(cfg, &args, replay, audio, &mut failing) {
             Ok((_, true)) => {
                 // Asked for (config reload / new audio format): no waiting.
                 info!("restarting capture (buffer was cleared)");
                 replay.clear();
                 continue;
             }
-            Ok((status, false)) => warn!("capture ffmpeg exited ({status})"),
-            Err(e) => error!("could not run ffmpeg ({}): {e}", cfg.ffmpeg),
-        }
+            Ok((status, false)) => {
+                warn!("capture ffmpeg exited ({status})");
+                format!("ffmpeg stopped ({status}), see the log")
+            }
+            Err(e) => {
+                error!("could not run ffmpeg ({}): {e}", cfg.ffmpeg);
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    format!("ffmpeg not found ({}): set ffmpeg in yank.toml", cfg.ffmpeg)
+                } else {
+                    format!("can't run ffmpeg: {e}")
+                }
+            }
+        };
         replay.clear();
+        if !failing {
+            failing = true;
+            ui::alert(format!("Recording stopped\n{reason}\nRetrying..."));
+        }
 
         if started.elapsed() > Duration::from_secs(60) {
             quick_fails = 0;
@@ -176,6 +192,7 @@ fn run_once(
     args: &[String],
     replay: &Replay,
     audio: Option<(Format, Source)>,
+    failing: &mut bool,
 ) -> std::io::Result<(ExitStatus, bool)> {
     // This run already uses the newest config.
     RESTART_REQUESTED.store(false, Ordering::SeqCst);
@@ -237,6 +254,10 @@ fn run_once(
         if whole > 0 {
             replay.push(&pending[..whole]);
             pending.drain(..whole);
+            if std::mem::take(failing) {
+                info!("recording again");
+                ui::notify("Recording again".into());
+            }
         }
     }
 

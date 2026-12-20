@@ -1,10 +1,13 @@
-//! Hotkey pressed: dump the buffer to a .ts and remux it to .mp4 (no re-encode).
+//! Hotkey pressed: pipe the buffer into ffmpeg and remux it into the clip
+//! format (no re-encode, nothing temporary on disk). If that fails the
+//! raw stream is written as .ts so the clip is never lost.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::thread;
 
 use crate::buffer::{Replay, Snapshot};
 use crate::config::Config;
@@ -24,85 +27,94 @@ pub fn save(cfg: &Config, replay: &Replay) -> Result<Saved, String> {
 
     let dir = cfg.output_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    let out = unique_path(&dir, cfg.clip_format.as_str());
 
-    let base = unique_base(&dir);
-    let raw = dir.join(format!("{base}.ts.part"));
-    let mp4 = dir.join(format!("{base}.mp4"));
-
-    write_raw(&raw, &snap).map_err(|e| format!("can't write {}: {e}", raw.display()))?;
     let (video_packets, audio_packets) = snap.packet_counts();
     info!(
         "saving {:.1} s ({:.1} MB, {video_packets} video / {audio_packets} audio packets) to {}",
         snap.seconds,
         snap.bytes() as f64 / 1e6,
-        mp4.display()
+        out.display()
     );
-    let seconds = snap.seconds;
-    drop(snap);
 
-    let full = remux(cfg, &raw, &mp4, &["-map", "0"])?;
-    if full.is_ok() {
-        let _ = fs::remove_file(&raw);
-        return Ok(Saved {
-            path: mp4,
-            seconds,
-            video_only: false,
-        });
-    }
-    let full_err = full.unwrap_err();
+    let full_err = match remux(cfg, &snap, &out, &["-map", "0"])? {
+        Ok(()) => {
+            return Ok(Saved {
+                path: out,
+                seconds: snap.seconds,
+                video_only: false,
+            })
+        }
+        Err(e) => e,
+    };
 
     // Still get a playable clip: try again with video only, and keep the
     // raw stream (audio included) next to it.
-    let keep = dir.join(format!("{base}.ts"));
-    let video_only = remux(cfg, &raw, &mp4, &["-map", "0:v"])?;
-    let _ = fs::rename(&raw, &keep);
-    match video_only {
+    let raw = out.with_extension("ts");
+    let kept = write_raw(&raw, &snap)
+        .map(|()| format!("raw stream kept as {}", raw.display()))
+        .unwrap_or_else(|e| format!("couldn't keep the raw stream either: {e}"));
+
+    match remux(cfg, &snap, &out, &["-map", "0:v"])? {
         Ok(()) => {
-            warn!(
-                "audio couldn't be remuxed ({full_err}); saved video only, raw stream kept as {}",
-                keep.display()
-            );
+            warn!("audio couldn't be remuxed ({full_err}); saved video only, {kept}");
             Ok(Saved {
-                path: mp4,
-                seconds,
+                path: out,
+                seconds: snap.seconds,
                 video_only: true,
             })
         }
-        Err(e) => Err(format!("remux failed, kept the raw stream as {} ({e})", keep.display())),
+        Err(e) => Err(format!("remux failed ({e}); {kept}")),
     }
 }
 
-/// ffmpeg -c copy from the raw .ts to .mp4. Outer Err = ffmpeg didn't run,
-/// inner Err = ffmpeg failed (its error text).
+/// ffmpeg -c copy from the snapshot (piped in) to `out`. Outer Err = ffmpeg
+/// didn't run, inner Err = ffmpeg failed (its error text).
 fn remux(
     cfg: &Config,
-    raw: &Path,
-    mp4: &Path,
+    snap: &Snapshot,
+    out: &Path,
     map: &[&str],
 ) -> Result<Result<(), String>, String> {
-    let out = Command::new(&cfg.ffmpeg)
-        .args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
+    let mut cmd = Command::new(&cfg.ffmpeg);
+    cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
         // Probe deep enough to find the audio even if it starts late.
         .args(["-analyzeduration", "30000000", "-probesize", "200000000"])
-        .args(["-f", "mpegts", "-i"])
-        .arg(raw)
+        .args(["-f", "mpegts", "-i", "pipe:0"])
         .args(map)
-        .args(["-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart"])
-        .arg(mp4)
-        .stdin(Stdio::null())
+        .args(["-c", "copy", "-avoid_negative_ts", "make_zero"]);
+    if matches!(cfg.clip_format.as_str(), "mp4" | "mov") {
+        // Index at the front: the clip starts playing/uploading instantly.
+        cmd.args(["-movflags", "+faststart"]);
+    }
+    let mut child = cmd
+        .arg(out)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
-        .output()
+        .spawn()
         .map_err(|e| format!("can't run ffmpeg: {e}"))?;
 
-    if out.status.success() && mp4.exists() {
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let output = thread::scope(|s| {
+        // Feed the stream while ffmpeg runs. If ffmpeg gives up early the
+        // write fails; its error text says why.
+        s.spawn(move || {
+            let _ = write_stream(&mut stdin, snap);
+        });
+        child.wait_with_output()
+    })
+    .map_err(|e| format!("ffmpeg: {e}"))?;
+
+    if output.status.success() && out.exists() {
         Ok(Ok(()))
     } else {
-        Ok(Err(String::from_utf8_lossy(&out.stderr).trim().to_string()))
+        Ok(Err(String::from_utf8_lossy(&output.stderr).trim().to_string()))
     }
 }
 
-fn write_raw(path: &Path, snap: &Snapshot) -> io::Result<()> {
-    let mut w = BufWriter::with_capacity(1 << 20, File::create(path)?);
+fn write_stream(w: &mut impl Write, snap: &Snapshot) -> io::Result<()> {
     w.write_all(&snap.header)?;
     for chunk in &snap.chunks {
         w.write_all(chunk)?;
@@ -111,20 +123,26 @@ fn write_raw(path: &Path, snap: &Snapshot) -> io::Result<()> {
     w.flush()
 }
 
-/// Yank_2026-12-19_15-30-02, with _2, _3... if that second is taken.
-fn unique_base(dir: &Path) -> String {
+fn write_raw(path: &Path, snap: &Snapshot) -> io::Result<()> {
+    let mut w = BufWriter::with_capacity(1 << 20, File::create(path)?);
+    write_stream(&mut w, snap)
+}
+
+/// dir\Yank_2026-12-19_15-30-02.ext, with _2, _3... if that's taken.
+pub fn unique_path(dir: &Path, ext: &str) -> PathBuf {
     let t = winapi::local_time();
     let base = format!(
         "Yank_{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
         t.year, t.month, t.day, t.hour, t.minute, t.second
     );
-    if !dir.join(format!("{base}.mp4")).exists() {
-        return base;
+    let first = dir.join(format!("{base}.{ext}"));
+    if !first.exists() {
+        return first;
     }
     let mut n = 2;
     loop {
-        let candidate = format!("{base}_{n}");
-        if !dir.join(format!("{candidate}.mp4")).exists() {
+        let candidate = dir.join(format!("{base}_{n}.{ext}"));
+        if !candidate.exists() {
             return candidate;
         }
         n += 1;

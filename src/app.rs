@@ -12,12 +12,13 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::buffer::Replay;
-use crate::{autostart, capture, config, hotkey, save, ui, winapi};
+use crate::{audio, autostart, capture, config, save, screenshot, ui, winapi};
 
 pub struct App {
     pub exe_dir: PathBuf,
     pub replay: Arc<Replay>,
     saving: AtomicBool,
+    shooting: AtomicBool,
 }
 
 static APP: OnceLock<App> = OnceLock::new();
@@ -27,6 +28,7 @@ pub fn init(exe_dir: PathBuf, replay: Arc<Replay>) {
         exe_dir,
         replay,
         saving: AtomicBool::new(false),
+        shooting: AtomicBool::new(false),
     });
 }
 
@@ -73,6 +75,46 @@ pub fn save_clip() {
             }
         }
         app.saving.store(false, Ordering::SeqCst);
+    });
+}
+
+/// Hotkey / tray: screenshot of the recorded monitor (on its own thread).
+pub fn take_screenshot() {
+    let app = get();
+    if app.shooting.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    thread::spawn(move || {
+        audio::com_init(); // WIC is COM
+        let cfg = config::current();
+        let result = screenshot::capture(cfg.monitor).and_then(|img| {
+            let dir = cfg.screenshot_dir();
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+            let path = save::unique_path(&dir, &cfg.screenshot_format);
+            screenshot::encode(&img, &path, cfg.screenshot_format == "jpg")?;
+            Ok((path, img.width, img.height))
+        });
+        match result {
+            Ok((path, w, h)) => {
+                info!("screenshot {}x{h} saved to {}", w, path.display());
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if cfg.notifications {
+                    ui::notify(format!("Screenshot saved\n{name}"));
+                } else {
+                    winapi::beep(true);
+                }
+            }
+            Err(e) => {
+                error!("screenshot failed: {e}");
+                winapi::beep(false);
+                ui::alert(format!("Screenshot failed\n{}", shorten(&e, 200)));
+            }
+        }
+        app.shooting.store(false, Ordering::SeqCst);
     });
 }
 
@@ -132,8 +174,8 @@ fn open(path: &std::path::Path) -> bool {
 
 /// Re-read yank.toml and apply it. Recording restarts (buffer cleared).
 pub fn reload_config() -> Result<(), String> {
+    // load() validates everything, hotkeys included.
     let cfg = Arc::new(config::load(&config_path())?);
-    hotkey::parse(&cfg.hotkey)?;
     get()
         .replay
         .set_keep(Duration::from_secs(cfg.buffer_seconds as u64));
