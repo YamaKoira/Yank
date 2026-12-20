@@ -1,6 +1,6 @@
 //! Finding running programs by exe name.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 
 use windows::Win32::Foundation::CloseHandle;
@@ -62,4 +62,28 @@ pub fn find_roots(apps: &[String]) -> Vec<(u32, String)> {
         .filter(|p| !pids.contains(&p.parent))
         .map(|p| (p.pid, p.name.clone()))
         .collect()
+}
+
+/// True if the process, or a program that started it (its parent, the
+/// parent's parent...), is on the list. "steam" matches games launched
+/// from Steam this way.
+pub fn in_tree(pid: u32, apps: &[String]) -> bool {
+    if apps.iter().all(|a| a.trim().is_empty()) {
+        return false;
+    }
+    let all = list();
+    let by_pid: HashMap<u32, &Proc> = all.iter().map(|p| (p.pid, p)).collect();
+    let mut cur = pid;
+    // Parent ids can loop when Windows reuses them; stop after a while.
+    for _ in 0..32 {
+        let Some(p) = by_pid.get(&cur) else { return false };
+        if apps.iter().any(|a| matches(&p.name, a)) {
+            return true;
+        }
+        if p.parent == 0 || p.parent == cur {
+            return false;
+        }
+        cur = p.parent;
+    }
+    false
 }

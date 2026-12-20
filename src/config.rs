@@ -7,7 +7,7 @@ use std::sync::{Arc, RwLock};
 
 use serde::Deserialize;
 
-pub const DEFAULT_TOML: &str = r#"# Yank config. Delete this file to get the defaults back.
+pub const DEFAULT_TOML: &str = r##"# Yank config. Delete this file to get the defaults back.
 
 # ffmpeg executable: a name on PATH or a full path. Needs ffmpeg 6.1+ (ddagrab).
 ffmpeg = "ffmpeg"
@@ -74,7 +74,49 @@ start_with_windows = false
 # Extra ffmpeg arguments added after the encoder settings,
 # e.g. ["-quality", "quality"]
 extra_encoder_args = []
-"#;
+
+# ---------------------------------------------------------------------------
+# FPS counter: tiny text in a corner like "144fps 7ms" (frames per second and
+# average frame time). It shows in clips too. Yank counts the frames a game
+# hands to Windows by reading Windows' own event log of them (ETW, the same
+# source PresentMon and CapFrameX use). Nothing is injected into the game.
+#
+# Reading those events needs ONE of these:
+#   a) Your Windows user is in the "Performance Log Users" group
+#      (recommended: Yank stays a normal program and start_with_windows
+#      keeps working). Open cmd as administrator and run
+#          net localgroup "Performance Log Users" YOUR_USER_NAME /add
+#      then sign out and back in (group changes apply at sign-in).
+#   b) Yank runs as administrator (right-click > Run as administrator).
+#      Windows won't auto-start a program that needs admin from the login
+#      list, so start_with_windows won't work that way.
+# Without either, Yank says so once and the counter stays off.
+#
+# Works in windowed and borderless fullscreen. A game in exclusive
+# fullscreen draws over every window, so the counter can't show there.
+[fps]
+# On when Yank starts. The hotkey toggles it either way.
+enabled = true
+# Toggle the counter. "" = no hotkey.
+hotkey = "Ctrl+Shift+O"
+# "list" = only while a program in apps is the active window (programs it
+#          starts count too: "steam" covers games launched from Steam, and
+#          Steam's own window)
+# "auto" = any active window that draws frames (browsers playing video too)
+mode = "list"
+# Exe names like in audio_apps, e.g. ["eldenring", "cs2.exe"]
+apps = []
+# Corner: "top left", "top right", "bottom right" or "bottom left" (or 1-4)
+position = "top left"
+# "white", "green", "yellow", "cyan", "red" or "#RRGGBB"
+color = "white"
+# Text height in pixels.
+size = 16
+# 10-100 (%). 100 = solid.
+opacity = 100
+# Black box behind the text (false = just the text with a thin shadow).
+background = false
+"##;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -101,6 +143,7 @@ pub struct Config {
     #[serde(deserialize_with = "string_or_number")]
     pub notification_position: String,
     pub start_with_windows: bool,
+    pub fps: FpsConfig,
     /// Anything not known (old or misspelled settings), warned about on load.
     #[serde(flatten)]
     pub unknown: BTreeMap<String, toml::Value>,
@@ -130,8 +173,76 @@ impl Default for Config {
             notifications: true,
             notification_position: "bottom right".into(),
             start_with_windows: false,
+            fps: FpsConfig::default(),
             unknown: BTreeMap::new(),
         }
+    }
+}
+
+/// The [fps] section.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct FpsConfig {
+    pub enabled: bool,
+    pub hotkey: String,
+    pub mode: String,
+    pub apps: Vec<String>,
+    #[serde(deserialize_with = "string_or_number")]
+    pub position: String,
+    pub color: String,
+    pub size: u32,
+    pub opacity: u32,
+    pub background: bool,
+    #[serde(flatten)]
+    pub unknown: BTreeMap<String, toml::Value>,
+}
+
+impl Default for FpsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hotkey: "Ctrl+Shift+O".into(),
+            mode: "list".into(),
+            apps: Vec::new(),
+            position: "top left".into(),
+            color: "white".into(),
+            size: 16,
+            opacity: 100,
+            background: false,
+            unknown: BTreeMap::new(),
+        }
+    }
+}
+
+impl FpsConfig {
+    /// Only while a listed program is in front (false = "auto").
+    pub fn list_mode(&self) -> bool {
+        self.mode != "auto"
+    }
+
+    pub fn corner(&self) -> Option<Corner> {
+        parse_corner(&self.position)
+    }
+
+    /// Text colour as 0x00BBGGRR (Win32 COLORREF).
+    pub fn colorref(&self) -> Option<u32> {
+        let c = self.color.trim().to_lowercase();
+        let rgb = match c.as_str() {
+            "white" => 0xFFFFFF,
+            "green" => 0x4CFF4C,
+            "yellow" => 0xFFE14C,
+            "cyan" => 0x4CE8FF,
+            "red" => 0xFF4C4C,
+            _ => {
+                let hex = c.strip_prefix('#')?;
+                if hex.len() != 6 {
+                    return None;
+                }
+                u32::from_str_radix(hex, 16).ok()?
+            }
+        };
+        let (r, g, b) = (rgb >> 16 & 0xFF, rgb >> 8 & 0xFF, rgb & 0xFF);
+        Some(b << 16 | g << 8 | r)
     }
 }
 
@@ -152,6 +263,18 @@ pub enum Corner {
     TopRight,
     BottomRight,
     BottomLeft,
+}
+
+/// "top left", "Top-Right", "3"...
+fn parse_corner(text: &str) -> Option<Corner> {
+    let p = text.trim().to_lowercase().replace(['-', '_'], " ");
+    Some(match p.split_whitespace().collect::<Vec<_>>().join(" ").as_str() {
+        "top left" | "1" => Corner::TopLeft,
+        "top right" | "2" => Corner::TopRight,
+        "bottom right" | "3" => Corner::BottomRight,
+        "bottom left" | "4" => Corner::BottomLeft,
+        _ => return None,
+    })
 }
 
 static CURRENT: RwLock<Option<Arc<Config>>> = RwLock::new(None);
@@ -183,6 +306,9 @@ pub fn load(path: &Path) -> Result<Config, String> {
     for key in cfg.unknown.keys() {
         warn!("{}: unknown setting \"{key}\" ignored", path.display());
     }
+    for key in cfg.fps.unknown.keys() {
+        warn!("{}: unknown setting \"{key}\" in [fps] ignored", path.display());
+    }
     cfg.validate()?;
     Ok(cfg)
 }
@@ -200,6 +326,7 @@ impl Config {
             self.screenshot_format = "jpg".into();
         }
         self.audio = self.audio.trim().to_lowercase();
+        self.fps.mode = self.fps.mode.trim().to_lowercase();
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -241,23 +368,41 @@ impl Config {
         if self.encoder.trim().is_empty() {
             return Err("encoder can't be empty".into());
         }
+        self.validate_fps()
+    }
+
+    fn validate_fps(&self) -> Result<(), String> {
+        let f = &self.fps;
+        if !f.hotkey.trim().is_empty() {
+            crate::hotkey::parse(&f.hotkey).map_err(|e| format!("[fps] hotkey: {e}"))?;
+        }
+        if !matches!(f.mode.as_str(), "list" | "auto") {
+            return Err(format!("[fps] mode \"{}\": use \"list\" or \"auto\"", f.mode));
+        }
+        if f.corner().is_none() {
+            return Err(format!(
+                "[fps] position \"{}\" isn't a corner: use \"top left\", \"top right\", \"bottom right\" or \"bottom left\" (or 1-4)",
+                f.position
+            ));
+        }
+        if f.colorref().is_none() {
+            return Err(format!(
+                "[fps] color \"{}\": use white, green, yellow, cyan, red or \"#RRGGBB\"",
+                f.color
+            ));
+        }
+        if !(8..=72).contains(&f.size) {
+            return Err("[fps] size must be between 8 and 72".into());
+        }
+        if !(10..=100).contains(&f.opacity) {
+            return Err("[fps] opacity must be between 10 and 100".into());
+        }
         Ok(())
     }
 
     /// Where notifications go.
     pub fn corner(&self) -> Option<Corner> {
-        let p = self
-            .notification_position
-            .trim()
-            .to_lowercase()
-            .replace(['-', '_'], " ");
-        Some(match p.split_whitespace().collect::<Vec<_>>().join(" ").as_str() {
-            "top left" | "1" => Corner::TopLeft,
-            "top right" | "2" => Corner::TopRight,
-            "bottom right" | "3" => Corner::BottomRight,
-            "bottom left" | "4" => Corner::BottomLeft,
-            _ => return None,
-        })
+        parse_corner(&self.notification_position)
     }
 
     pub fn screenshot_dir(&self) -> PathBuf {

@@ -1,5 +1,6 @@
-//! The hidden main window: owns the hotkey, the tray icon and the
-//! notifications, and runs the Win32 message loop until Quit.
+//! The hidden main window: owns the hotkeys, the tray icon, the
+//! notifications and the FPS counter's timer, and runs the Win32 message
+//! loop until Quit.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,10 +15,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, MessageBoxW,
     PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, TranslateMessage,
     HMENU, MB_ICONERROR, MB_OK, MSG, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
-    WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
-use crate::{app, config, hotkey, toast, tray, winapi};
+use crate::{app, config, hotkey, overlay, toast, tray, winapi};
 
 /// Tray icon callback.
 pub const WM_TRAY: u32 = WM_APP + 1;
@@ -26,6 +27,7 @@ const WM_NOTIFY_TEXT: u32 = WM_APP + 2;
 
 const HOTKEY_SAVE: i32 = 1;
 const HOTKEY_SCREENSHOT: i32 = 2;
+const HOTKEY_FPS: i32 = 3;
 
 static MAIN_HWND: AtomicUsize = AtomicUsize::new(0);
 /// Notifications sent before the window exists (e.g. ffmpeg missing).
@@ -125,6 +127,7 @@ pub fn run() {
         toast::init(instance);
         tray::add(hwnd);
         register_hotkeys(hwnd);
+        overlay::init(instance, hwnd);
 
         let cfg = config::current();
         let mut hello = format!(
@@ -145,22 +148,29 @@ pub fn run() {
             DispatchMessageW(&msg);
         }
 
+        overlay::shutdown();
         tray::remove(hwnd);
         MAIN_HWND.store(0, Ordering::SeqCst);
     }
 }
 
-/// (Re)register both hotkeys from the current config.
+/// (Re)register the hotkeys from the current config.
 fn register_hotkeys(hwnd: HWND) {
     let cfg = config::current();
     register_one(hwnd, HOTKEY_SAVE, &cfg.hotkey, "Save from the tray menu");
-    let shot = cfg.screenshot_hotkey.trim();
-    if shot.is_empty() {
+    register_optional(hwnd, HOTKEY_SCREENSHOT, &cfg.screenshot_hotkey, "Take one from the tray menu");
+    register_optional(hwnd, HOTKEY_FPS, &cfg.fps.hotkey, "Set enabled in [fps]");
+}
+
+/// "" = no hotkey.
+fn register_optional(hwnd: HWND, id: i32, text: &str, fallback: &str) {
+    let text = text.trim();
+    if text.is_empty() {
         unsafe {
-            let _ = UnregisterHotKey(hwnd, HOTKEY_SCREENSHOT);
+            let _ = UnregisterHotKey(hwnd, id);
         }
     } else {
-        register_one(hwnd, HOTKEY_SCREENSHOT, shot, "Take one from the tray menu");
+        register_one(hwnd, id, text, fallback);
     }
 }
 
@@ -191,6 +201,7 @@ fn reload(hwnd: HWND) {
     match app::reload_config() {
         Ok(()) => {
             register_hotkeys(hwnd);
+            overlay::reload();
             notify("Config reloaded\nRecording restarted".into());
         }
         Err(e) => {
@@ -206,8 +217,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match wparam.0 as i32 {
                 HOTKEY_SAVE => app::save_clip(),
                 HOTKEY_SCREENSHOT => app::take_screenshot(),
+                HOTKEY_FPS => overlay::toggle(),
                 _ => {}
             }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == overlay::TIMER_ID => {
+            overlay::tick();
             LRESULT(0)
         }
         WM_TRAY => {

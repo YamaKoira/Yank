@@ -1,4 +1,4 @@
-//! Tiny hand-declared Win32 bits (local time, beep) and constants.
+//! Tiny hand-declared Win32 bits (local time, beep, clock) and constants.
 
 pub const MOD_ALT: u32 = 0x0001;
 pub const MOD_CONTROL: u32 = 0x0002;
@@ -33,6 +33,8 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetLocalTime(time: *mut SystemTime);
+    fn QueryPerformanceCounter(count: *mut i64) -> i32;
+    fn QueryPerformanceFrequency(freq: *mut i64) -> i32;
 }
 
 pub fn beep(ok: bool) {
@@ -45,4 +47,18 @@ pub fn local_time() -> SystemTime {
     let mut t = SystemTime::default();
     unsafe { GetLocalTime(&mut t) };
     t
+}
+
+/// The high-resolution clock ETW timestamps use (raw QPC ticks).
+pub fn qpc() -> i64 {
+    let mut n = 0;
+    unsafe { QueryPerformanceCounter(&mut n) };
+    n
+}
+
+/// QPC ticks per second.
+pub fn qpc_freq() -> i64 {
+    let mut n = 0;
+    unsafe { QueryPerformanceFrequency(&mut n) };
+    n.max(1)
 }
