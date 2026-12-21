@@ -33,6 +33,7 @@ mod toast;
 mod tray;
 mod ts;
 mod ui;
+mod watch;
 mod winapi;
 
 use std::path::{Path, PathBuf};

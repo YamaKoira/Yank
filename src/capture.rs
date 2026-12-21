@@ -1,26 +1,39 @@
 //! Runs ffmpeg (ddagrab -> GPU encoder -> MPEG-TS on stdout) and feeds
-//! its output into the replay buffer. Restarts ffmpeg if it ever dies,
-//! so recording never silently stops.
+//! its output into the replay buffer. Restarts ffmpeg if it ever dies or
+//! its video stops (watch.rs), so recording never silently stops.
 
 use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::os::windows::process::CommandExt;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::audio::{self, Format, Source};
 use crate::buffer::Replay;
 use crate::config::{self, Config};
-use crate::{ts, ui};
+use crate::watch::{self, Watch};
 use crate::winapi::CREATE_NO_WINDOW;
+use crate::{ts, ui};
 
 /// Set by Reload config: restart ffmpeg with the new settings.
 static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 pub fn request_restart() {
     RESTART_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+/// Why a capture run ended.
+enum End {
+    /// Asked for (config reload / new audio format).
+    Restart,
+    /// ffmpeg quit by itself.
+    Exited(String),
+    /// Windows took the screen capture away (watch.rs killed ffmpeg).
+    ScreenLost,
+    /// ffmpeg ran on without delivering video (watch.rs killed it).
+    Stalled,
 }
 
 pub fn spawn(replay: Arc<Replay>) {
@@ -133,16 +146,28 @@ fn supervise(replay: &Replay) {
         }
 
         let started = Instant::now();
+        let mut screen_lost = false;
         let reason = match run_once(cfg, &args, replay, audio, &mut failing) {
-            Ok((_, true)) => {
-                // Asked for (config reload / new audio format): no waiting.
+            Ok(End::Restart) => {
+                // No waiting.
                 info!("restarting capture (buffer was cleared)");
                 replay.clear();
                 continue;
             }
-            Ok((status, false)) => {
+            Ok(End::Exited(status)) => {
                 warn!("capture ffmpeg exited ({status})");
                 format!("ffmpeg stopped ({status}), see the log")
+            }
+            Ok(End::ScreenLost) => {
+                // Normal around fullscreen switches, UAC prompts and the
+                // lock screen, and it was recording until now: retry soon.
+                warn!("Windows took the screen capture away");
+                screen_lost = true;
+                "Windows interrupted the screen capture".to_string()
+            }
+            Ok(End::Stalled) => {
+                warn!("ffmpeg stopped delivering video");
+                "no video from ffmpeg, see the log".to_string()
             }
             Err(e) => {
                 error!("could not run ffmpeg ({}): {e}", cfg.recording.ffmpeg);
@@ -159,7 +184,7 @@ fn supervise(replay: &Replay) {
             ui::alert(format!("Recording stopped\n{reason}\nRetrying..."));
         }
 
-        if started.elapsed() > Duration::from_secs(60) {
+        if screen_lost || started.elapsed() > Duration::from_secs(60) {
             quick_fails = 0;
         } else {
             quick_fails = (quick_fails + 1).min(5);
@@ -193,7 +218,7 @@ fn run_once(
     replay: &Replay,
     audio: Option<(Format, Source)>,
     failing: &mut bool,
-) -> std::io::Result<(ExitStatus, bool)> {
+) -> std::io::Result<End> {
     // This run already uses the newest config.
     RESTART_REQUESTED.store(false, Ordering::SeqCst);
     let mut child = Command::new(&cfg.recording.ffmpeg)
@@ -205,12 +230,15 @@ fn run_once(
         .spawn()?;
     info!("capture running (ffmpeg pid {})", child.id());
 
+    let watch = Arc::new(Watch::default());
     if let Some(err) = child.stderr.take() {
+        let watch = watch.clone();
         thread::spawn(move || {
             for line in BufReader::new(err).lines().map_while(Result::ok) {
                 let line = line.trim();
                 if !line.is_empty() {
                     warn!("ffmpeg: {line}");
+                    watch.stderr_line(line);
                 }
             }
         });
@@ -222,6 +250,10 @@ fn run_once(
     }
 
     let mut out = child.stdout.take().expect("stdout is piped");
+    // The watchdog kills ffmpeg if the video stops; that ends the read below.
+    let child = Arc::new(Mutex::new(child));
+    watch::spawn(watch.clone(), child.clone());
+
     let mut buf = vec![0u8; 64 * 1024];
     let mut pending: Vec<u8> = Vec::with_capacity(128 * 1024);
 
@@ -252,15 +284,30 @@ fn run_once(
 
         let whole = pending.len() / ts::PACKET_SIZE * ts::PACKET_SIZE;
         if whole > 0 {
-            replay.push(&pending[..whole]);
+            let video = replay.push(&pending[..whole]);
             pending.drain(..whole);
-            if std::mem::take(failing) {
+            if video {
+                watch.saw_video();
+            }
+            // Audio alone doesn't count as recording.
+            if video && std::mem::take(failing) {
                 info!("recording again");
                 ui::notify("Recording again".into());
             }
         }
     }
 
+    watch.finish();
+    let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
     let _ = child.kill();
-    child.wait().map(|status| (status, requested))
+    let status = child.wait()?;
+    Ok(if requested {
+        End::Restart
+    } else if watch.screen_lost() {
+        End::ScreenLost
+    } else if watch.stalled() {
+        End::Stalled
+    } else {
+        End::Exited(status.to_string())
+    })
 }

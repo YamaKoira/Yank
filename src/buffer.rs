@@ -73,8 +73,10 @@ impl Replay {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Feed whole TS packets (len must be a multiple of 188).
-    pub fn push(&self, data: &[u8]) {
+    /// Feed whole TS packets (len must be a multiple of 188). True if there
+    /// was any video in them.
+    pub fn push(&self, data: &[u8]) -> bool {
+        let mut video = false;
         let mut g = self.lock();
         for p in data.chunks_exact(ts::PACKET_SIZE) {
             if !ts::is_valid(p) {
@@ -83,6 +85,7 @@ impl Replay {
             match ts::pid(p) {
                 ts::PAT_PID => g.pat = Some(p.to_vec()),
                 ts::PMT_PID => g.pmt = Some(p.to_vec()),
+                ts::VIDEO_PID => video = true,
                 _ => {}
             }
             if ts::is_video_keyframe_start(p) {
@@ -98,6 +101,7 @@ impl Replay {
                 c.data.extend_from_slice(p);
             }
         }
+        video
     }
 
     /// Change how much is kept (Reload config).
