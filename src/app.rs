@@ -166,8 +166,8 @@ fn open(path: &std::path::Path) -> bool {
     result.0 as isize > 32
 }
 
-/// Re-read yank.toml and apply it. Recording only restarts (buffer
-/// cleared) if [recording] or [audio] changed. Returns the old config and
+/// Re-read yank.toml and apply it. Recording only restarts (which
+/// can clear the buffer) if [recording] or [audio] changed. Returns the old config and
 /// whether it restarted.
 pub fn reload_config() -> Result<(Arc<config::Config>, bool), String> {
     // load() validates everything, hotkeys included.

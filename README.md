@@ -12,7 +12,7 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 - **Ctrl+Shift+I** takes a screenshot of the recorded monitor (`[hotkeys]`, `""` turns one off). It's grabbed with Desktop Duplication, so fullscreen games work, and saved as PNG or JPEG by Windows' own encoder: no ffmpeg, instant. `[screenshots]` picks the folder (default: with the clips) and format.
 - **FPS counter** (`[fps]` in `yank.toml`): tiny text like `144fps 7ms` in a corner, toggled with **Ctrl+Shift+O**. `counter` picks what it shows and in which order (`"fps"`, `"ms"`, `"fps ms"`, `"ms fps"`). Frames are counted from Windows' own frame events (ETW: DXGI, D3D9 and DxgKrnl, like PresentMon), so nothing is injected into games and DX9/11/12, Vulkan and OpenGL all count. By default it only shows for the programs in `apps` (and what they start, so `"steam"` covers Steam games); `mode = "auto"` shows it for anything in front that draws frames. Colour, corner, size, opacity, a background box (its own colour and opacity), padding and rounded corners are configurable. It shows in clips too. Needs admin or the *Performance Log Users* group (see the comments in `yank.toml`). The event session only runs while a listed program is in front (stops 10 s after), and the counter window only exists while it's on screen. Not visible over games in exclusive fullscreen.
 - If recording stops (ffmpeg missing or crashing), a notification says so, and another when it's back.
-- If ffmpeg dies, or its video stops while it keeps running (Windows takes the screen capture away on some fullscreen switches, UAC prompts and the lock screen), Yank restarts it on its own. That empties the buffer. Everything goes to `yank.log` next to the exe.
+- If ffmpeg dies, or its video stops while it keeps running (Windows takes the screen capture away on some fullscreen switches, UAC prompts and the lock screen), Yank restarts it on its own. What was recorded before stays in the buffer: the clip just jumps over the interruption (Windows doesn't let anything record the UAC prompt or lock screen itself). If the screen resolution changed in between, the clip starts after the change. Everything goes to `yank.log` next to the exe.
 - Runs in the tray, no console window. Right-click the icon: Save clip, Take screenshot, Open clips folder, Open config, Open log, Reload config, Quit. Double-click opens the clips folder.
 - Notifications (`[notification]`): a fading box in a corner. For saved clips and screenshots `style` picks the look:
   - `"full"`: "Clip saved (120 s)" and the file name
@@ -34,7 +34,7 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 
 1. `build.bat`
 2. Run `target\release\yank.exe` once. It writes `yank.toml` next to itself.
-3. Edit `yank.toml` if you want (tray menu > Open config). Saved changes apply within a second (`auto_reload`; **Reload config** in the tray does the same). Looks, hotkeys and folders change on the spot; only `[recording]` and `[audio]` changes restart recording, which empties the buffer.
+3. Edit `yank.toml` if you want (tray menu > Open config). Saved changes apply within a second (`auto_reload`; **Reload config** in the tray does the same). Looks, hotkeys and folders change on the spot; only `[recording]` and `[audio]` changes restart recording, which can empty the buffer.
 
 ## Source layout
 
@@ -58,6 +58,7 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 | `audio_apps.rs` | per-app audio (process loopback), mixed |
 | `procs.rs` | finding running programs by exe name (and their parents) |
 | `buffer.rs` | RAM ring buffer of keyframe-aligned chunks |
+| `stitch.rs` | joins recordings from before and after an interruption when saving |
 | `ts.rs` | the tiny bit of MPEG-TS parsing needed |
 | `save.rs` | pipe the buffer into ffmpeg, remux to the clip format |
 | `screenshot.rs` | screenshot: Desktop Duplication grab, WIC PNG/JPEG encode |

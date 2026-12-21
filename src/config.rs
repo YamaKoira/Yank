@@ -11,7 +11,7 @@ pub const DEFAULT_TOML: &str = r##"# Yank config.
 #
 # Saved changes apply on their own within a second (auto_reload below).
 # Looks, hotkeys and folders change on the spot; only [recording] and
-# [audio] changes restart recording (which empties the replay buffer).
+# [audio] changes restart recording (which can empty the replay buffer).
 # Delete this file to get the defaults back.
 #
 # Colours: "white", "black", "red", "green", "yellow", "cyan", "blue",

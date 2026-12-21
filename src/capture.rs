@@ -14,7 +14,7 @@ use crate::audio::{self, Format, Source};
 use crate::buffer::Replay;
 use crate::config::{self, Config};
 use crate::watch::{self, Watch};
-use crate::winapi::CREATE_NO_WINDOW;
+use crate::winapi::{self, CREATE_NO_WINDOW};
 use crate::{ts, ui};
 
 /// Set by Reload config: restart ffmpeg with the new settings.
@@ -130,44 +130,92 @@ pub fn args(cfg: &Config, audio: Option<Format>) -> Vec<String> {
     a
 }
 
+/// After Windows took the screen away, keep trying quickly (and quietly)
+/// for this long before it counts as a real problem.
+const GRACE: Duration = Duration::from_secs(30);
+
+/// What the user has been told, and since when there's no video.
+struct Status {
+    /// Recording is down and the user knows; cleared when video flows again.
+    failing: bool,
+    /// No video since then. None while it's flowing.
+    down_since: Option<Instant>,
+}
+
+impl Status {
+    fn video_flows(&mut self) {
+        if let Some(t) = self.down_since.take() {
+            info!("recording ({:.1} s without video before this)", t.elapsed().as_secs_f64());
+        }
+        if std::mem::take(&mut self.failing) {
+            ui::notify("Recording again".into());
+        }
+    }
+}
+
+/// Wait out the UAC prompt / lock screen: nothing can record those. True if
+/// there was one.
+fn wait_for_desktop() -> bool {
+    if winapi::desktop_available() {
+        return false;
+    }
+    info!("waiting for the UAC prompt / lock screen to go away");
+    while !winapi::desktop_available() {
+        thread::sleep(Duration::from_millis(200));
+    }
+    true
+}
+
 fn supervise(replay: &Replay) {
-    let mut last_args: Vec<String> = Vec::new();
+    let mut last: (String, Vec<String>) = Default::default();
     let mut quick_fails: u32 = 0;
-    // Recording is down (told the user); cleared when data flows again.
-    let mut failing = false;
+    let mut status = Status { failing: false, down_since: Some(Instant::now()) };
+    let mut grace_until: Option<Instant> = None;
     loop {
+        if wait_for_desktop() {
+            grace_until = Some(Instant::now() + GRACE);
+        }
+
         let cfg = config::current();
         let cfg = cfg.as_ref();
         let audio = audio_source(cfg);
         let args = args(cfg, audio.as_ref().map(|(f, _)| *f));
-        if args != last_args {
+        if last.0 != cfg.recording.ffmpeg || last.1 != args {
             info!("capture: {} {}", cfg.recording.ffmpeg, args.join(" "));
-            last_args = args.clone();
+            // Other settings: the old footage can't go in the same clip.
+            replay.clear();
+            last = (cfg.recording.ffmpeg.clone(), args.clone());
         }
 
         let started = Instant::now();
-        let mut screen_lost = false;
-        let reason = match run_once(cfg, &args, replay, audio, &mut failing) {
+        let end = run_once(cfg, &args, replay, audio, &mut status);
+        replay.end_run();
+        let had_video = status.down_since.is_none();
+        status.down_since.get_or_insert_with(Instant::now);
+
+        let reason = match end {
             Ok(End::Restart) => {
-                // No waiting.
-                info!("restarting capture (buffer was cleared)");
-                replay.clear();
-                continue;
-            }
-            Ok(End::Exited(status)) => {
-                warn!("capture ffmpeg exited ({status})");
-                format!("ffmpeg stopped ({status}), see the log")
+                info!("restarting capture");
+                continue; // no waiting
             }
             Ok(End::ScreenLost) => {
-                // Normal around fullscreen switches, UAC prompts and the
-                // lock screen, and it was recording until now: retry soon.
                 warn!("Windows took the screen capture away");
-                screen_lost = true;
-                "Windows interrupted the screen capture".to_string()
+                if had_video {
+                    // Normal around UAC prompts, the lock screen and
+                    // fullscreen switches: go again right away.
+                    grace_until = Some(Instant::now() + GRACE);
+                    quick_fails = 0;
+                    continue;
+                }
+                "Windows doesn't allow screen capture right now".to_string()
             }
             Ok(End::Stalled) => {
                 warn!("ffmpeg stopped delivering video");
                 "no video from ffmpeg, see the log".to_string()
+            }
+            Ok(End::Exited(status)) => {
+                warn!("capture ffmpeg exited ({status})");
+                format!("ffmpeg stopped ({status}), see the log")
             }
             Err(e) => {
                 error!("could not run ffmpeg ({}): {e}", cfg.recording.ffmpeg);
@@ -178,19 +226,24 @@ fn supervise(replay: &Replay) {
                 }
             }
         };
-        replay.clear();
-        if !failing {
-            failing = true;
+
+        if grace_until.is_some_and(|t| Instant::now() < t) {
+            thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+
+        if !status.failing {
+            status.failing = true;
             ui::alert(format!("Recording stopped\n{reason}\nRetrying..."));
         }
 
-        if screen_lost || started.elapsed() > Duration::from_secs(60) {
+        if started.elapsed() > Duration::from_secs(60) {
             quick_fails = 0;
         } else {
             quick_fails = (quick_fails + 1).min(5);
         }
         let wait = Duration::from_secs(1u64 << quick_fails); // 2, 4, 8 ... 32 s
-        warn!("restarting capture in {} s (buffer was cleared)", wait.as_secs());
+        warn!("restarting capture in {} s", wait.as_secs());
         thread::sleep(wait);
     }
 }
@@ -217,7 +270,7 @@ fn run_once(
     args: &[String],
     replay: &Replay,
     audio: Option<(Format, Source)>,
-    failing: &mut bool,
+    status: &mut Status,
 ) -> std::io::Result<End> {
     // This run already uses the newest config.
     RESTART_REQUESTED.store(false, Ordering::SeqCst);
@@ -230,29 +283,34 @@ fn run_once(
         .spawn()?;
     info!("capture running (ffmpeg pid {})", child.id());
 
+    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let mut out = stdout.expect("stdout is piped");
+    let child = Arc::new(Mutex::new(child));
+
+    // watch.rs or the stderr reader kill ffmpeg if the video stops; that
+    // ends the read loop below.
     let watch = Arc::new(Watch::default());
-    if let Some(err) = child.stderr.take() {
-        let watch = watch.clone();
+    watch::spawn(watch.clone(), child.clone());
+
+    let stderr_reader = stderr.map(|err| {
+        let (watch, child) = (watch.clone(), child.clone());
         thread::spawn(move || {
             for line in BufReader::new(err).lines().map_while(Result::ok) {
                 let line = line.trim();
                 if !line.is_empty() {
                     warn!("ffmpeg: {line}");
-                    watch.stderr_line(line);
+                    if watch.stderr_line(line) {
+                        watch::kill(&child);
+                    }
                 }
             }
-        });
-    }
+        })
+    });
 
     let restart = Arc::new(AtomicBool::new(false));
-    if let (Some((format, source)), Some(stdin)) = (audio, child.stdin.take()) {
+    if let (Some((format, source)), Some(stdin)) = (audio, stdin) {
         audio::spawn(stdin, format, source, restart.clone());
     }
-
-    let mut out = child.stdout.take().expect("stdout is piped");
-    // The watchdog kills ffmpeg if the video stops; that ends the read below.
-    let child = Arc::new(Mutex::new(child));
-    watch::spawn(watch.clone(), child.clone());
 
     let mut buf = vec![0u8; 64 * 1024];
     let mut pending: Vec<u8> = Vec::with_capacity(128 * 1024);
@@ -288,19 +346,19 @@ fn run_once(
             pending.drain(..whole);
             if video {
                 watch.saw_video();
-            }
-            // Audio alone doesn't count as recording.
-            if video && std::mem::take(failing) {
-                info!("recording again");
-                ui::notify("Recording again".into());
+                // Audio alone doesn't count as recording.
+                status.video_flows();
             }
         }
     }
 
     watch.finish();
-    let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = child.kill();
-    let status = child.wait()?;
+    watch::kill(&child);
+    let exit = child.lock().unwrap_or_else(|e| e.into_inner()).wait()?;
+    // Its last words say why it stopped.
+    if let Some(t) = stderr_reader {
+        let _ = t.join();
+    }
     Ok(if requested {
         End::Restart
     } else if watch.screen_lost() {
@@ -308,6 +366,6 @@ fn run_once(
     } else if watch.stalled() {
         End::Stalled
     } else {
-        End::Exited(status.to_string())
+        End::Exited(exit.to_string())
     })
 }

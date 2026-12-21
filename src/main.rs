@@ -29,6 +29,7 @@ mod panel;
 mod procs;
 mod save;
 mod screenshot;
+mod stitch;
 mod toast;
 mod tray;
 mod ts;

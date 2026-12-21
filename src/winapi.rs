@@ -1,4 +1,4 @@
-//! Tiny hand-declared Win32 bits (local time, beep, clock) and constants.
+//! Tiny hand-declared Win32 bits (local time, beep, clock, desktop) and constants.
 
 pub const MOD_ALT: u32 = 0x0001;
 pub const MOD_CONTROL: u32 = 0x0002;
@@ -28,6 +28,8 @@ pub struct SystemTime {
 #[link(name = "user32")]
 extern "system" {
     fn MessageBeep(kind: u32) -> i32;
+    fn OpenInputDesktop(flags: u32, inherit: i32, access: u32) -> *mut core::ffi::c_void;
+    fn CloseDesktop(desktop: *mut core::ffi::c_void) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -41,6 +43,20 @@ pub fn beep(ok: bool) {
     unsafe {
         MessageBeep(if ok { MB_OK } else { MB_ICONHAND });
     }
+}
+
+/// False while Windows shows its protected desktop (UAC prompt, lock
+/// screen, Ctrl+Alt+Del). Programs can't open or capture that one.
+pub fn desktop_available() -> bool {
+    const DESKTOP_READOBJECTS: u32 = 0x0001;
+    unsafe {
+        let desktop = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+        if desktop.is_null() {
+            return false;
+        }
+        CloseDesktop(desktop);
+    }
+    true
 }
 
 pub fn local_time() -> SystemTime {

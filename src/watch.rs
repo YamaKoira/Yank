@@ -36,13 +36,14 @@ impl Watch {
     }
 
     /// ffmpeg says when the screen input dies: no need to wait for the stall.
-    /// Only after video was flowing; a failed start is ffmpeg's to report.
-    pub fn stderr_line(&self, line: &str) {
+    /// True if that's what this line says.
+    pub fn stderr_line(&self, line: &str) -> bool {
         let lost = line.contains("AcquireNextFrame failed")
             || (line.contains("lavfi") && line.contains("Error during demuxing"));
-        if lost && self.video.load(Ordering::Relaxed) > 0 {
+        if lost {
             self.screen_lost.store(true, Ordering::SeqCst);
         }
+        lost
     }
 
     pub fn screen_lost(&self) -> bool {
@@ -59,6 +60,11 @@ impl Watch {
     }
 }
 
+pub fn kill(child: &Mutex<Child>) {
+    let _ = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+}
+
+/// Kill ffmpeg when no video comes for too long.
 pub fn spawn(watch: Arc<Watch>, child: Arc<Mutex<Child>>) {
     thread::spawn(move || {
         let mut last = 0;
@@ -75,9 +81,7 @@ pub fn spawn(watch: Arc<Watch>, child: Arc<Mutex<Child>>) {
             let limit = if video == 0 { START_TICKS } else { STALL_TICKS };
             if quiet >= limit {
                 watch.stalled.store(true, Ordering::SeqCst);
-            }
-            if watch.screen_lost() || watch.stalled() {
-                let _ = child.lock().unwrap_or_else(|e| e.into_inner()).kill();
+                kill(&child);
                 return;
             }
         }

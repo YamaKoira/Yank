@@ -3,7 +3,7 @@
 //! raw stream is written as .ts so the clip is never lost.
 
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -36,6 +36,9 @@ pub fn save(cfg: &Config, replay: &Replay) -> Result<Saved, String> {
         snap.bytes() as f64 / 1e6,
         out.display()
     );
+    if snap.joins() > 0 {
+        info!("the clip jumps over {} interruption(s)", snap.joins());
+    }
 
     let full_err = match remux(cfg, &snap, &out, &["-map", "0"])? {
         Ok(()) => {
@@ -101,7 +104,7 @@ fn remux(
         // Feed the stream while ffmpeg runs. If ffmpeg gives up early the
         // write fails; its error text says why.
         s.spawn(move || {
-            let _ = write_stream(&mut stdin, snap);
+            let _ = snap.write_to(&mut stdin);
         });
         child.wait_with_output()
     })
@@ -114,18 +117,9 @@ fn remux(
     }
 }
 
-fn write_stream(w: &mut impl Write, snap: &Snapshot) -> io::Result<()> {
-    w.write_all(&snap.header)?;
-    for chunk in &snap.chunks {
-        w.write_all(chunk)?;
-    }
-    w.write_all(&snap.tail)?;
-    w.flush()
-}
-
 fn write_raw(path: &Path, snap: &Snapshot) -> io::Result<()> {
     let mut w = BufWriter::with_capacity(1 << 20, File::create(path)?);
-    write_stream(&mut w, snap)
+    snap.write_to(&mut w)
 }
 
 /// dir\Yank_2026-12-19_15-30-02.ext, with _2, _3... if that's taken.
