@@ -3,46 +3,40 @@
 //!
 //! Twice a second (a timer on the main window, only while the counter is
 //! on) Yank looks at which program is in front. If it should get a counter
-//! ([fps] mode/apps), frames are counted for it (fps.rs) and the text is
-//! updated. Like the notifications, the window only exists while it's on
-//! screen, and the ETW session stops 10 s after the last listed program
-//! leaves the front, so on the desktop the counter costs nothing.
+//! ([fps] mode/apps, and not in no_overlay), frames are counted for it
+//! (fps.rs) and the text is redrawn. Like the notifications, the window
+//! only exists while it's on screen, and the ETW session stops 10 s after
+//! the last listed program leaves the front, so on the desktop the counter
+//! costs nothing.
+//!
+//! The counter can also flash a colour when a clip or screenshot is saved
+//! ([notification] style = "flash"): a fast timer on the counter window
+//! redraws it for the length of the flash.
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect,
-    GetDC, GetMonitorInfoW, GetStockObject, InvalidateRect, MonitorFromWindow, ReleaseDC,
-    SelectObject, SetBkMode, SetTextColor, BLACK_BRUSH, DT_CALCRECT, DT_NOCLIP, DT_NOPREFIX,
-    DT_SINGLELINE, HBRUSH, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
-    TRANSPARENT,
-};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetForegroundWindow,
-    GetWindowThreadProcessId, KillTimer, RegisterClassW, SetLayeredWindowAttributes, SetTimer,
-    SetWindowPos, HMENU, HWND_TOPMOST, LWA_ALPHA, LWA_COLORKEY, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    WM_ERASEBKGND, WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    DefWindowProcW, DestroyWindow, KillTimer, SetTimer, WM_TIMER,
 };
 
-use crate::config::{self, Corner};
-use crate::{fps, procs, ui};
+use crate::config::{self, FlashLook};
+use crate::panel::{self, FlashNow, Placed};
+use crate::{fps, guard, procs, ui};
 
 /// Timer id on the main window (ui.rs forwards it to tick()).
 pub const TIMER_ID: usize = 7;
 const TICK_MS: u32 = 500;
+/// Timer on the counter window while a flash runs.
+const FLASH_TIMER: usize = 1;
+const FLASH_TICK_MS: u32 = 15;
 /// Keep counting this long after the listed program left the front, so
 /// alt-tabbing doesn't restart the session every time.
 const IDLE_STOP: Duration = Duration::from_secs(10);
-
-const MARGIN: i32 = 8;
-const PAD_X: i32 = 6;
-const PAD_Y: i32 = 2;
-/// Colour that turns see-through when there's no background box.
-const KEY: COLORREF = COLORREF(0x0001_0001);
+/// Distance from the monitor edge.
+pub const MARGIN: i32 = 8;
 
 struct State {
     instance: HINSTANCE,
@@ -50,9 +44,10 @@ struct State {
     on: bool,
     /// Only while the counter is on screen.
     hwnd: Option<HWND>,
-    /// Font and what it was made for (size, background).
-    font: Option<(HFONT, u32, bool)>,
-    text: Vec<u16>,
+    /// What it shows and over which window (for flash redraws).
+    text: String,
+    fg: HWND,
+    flash: Option<(FlashLook, Instant)>,
     /// Last active program and whether it gets a counter (list mode).
     last_pid: u32,
     last_listed: bool,
@@ -72,23 +67,16 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 
 /// Register the window class; turn the counter on if [fps] enabled says so.
 pub fn init(instance: HINSTANCE, main: HWND) {
-    unsafe {
-        let class = WNDCLASSW {
-            lpfnWndProc: Some(overlay_proc),
-            hInstance: instance,
-            lpszClassName: w!("YankFps"),
-            ..Default::default()
-        };
-        RegisterClassW(&class);
-    }
+    panel::register_class(instance, w!("YankFps"), Some(overlay_proc));
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             instance,
             main,
             on: false,
             hwnd: None,
-            font: None,
-            text: Vec::new(),
+            text: String::new(),
+            fg: HWND::default(),
+            flash: None,
             last_pid: 0,
             last_listed: false,
             wanted_at: None,
@@ -113,22 +101,23 @@ pub fn toggle() {
     ui::notify(text);
 }
 
-/// Config reloaded: start over with the new settings.
-pub fn reload() {
-    fps::stop();
-    let old_font = with(|s| {
+/// Config reloaded. Looks and position apply at the next draw; the
+/// on/off state only changes if [fps] enabled itself changed (so a
+/// hotkey toggle survives editing colours).
+pub fn reload(old: &config::Config) {
+    let cfg = config::current();
+    with(|s| {
         s.last_pid = 0;
-        s.wanted_at = None;
-        s.font.take()
-    })
-    .flatten();
-    hide();
-    if let Some((font, _, _)) = old_font {
-        unsafe {
-            let _ = DeleteObject(HGDIOBJ(font.0));
-        }
+        s.failed = false;
+    });
+    if cfg.fps.mode != old.fps.mode || cfg.fps.apps != old.fps.apps {
+        with(|s| s.wanted_at = None);
     }
-    set_on(config::current().fps.enabled);
+    if cfg.fps.enabled != old.fps.enabled {
+        set_on(cfg.fps.enabled);
+    } else {
+        tick();
+    }
 }
 
 /// Quit: stop the ETW session (it would outlive Yank otherwise).
@@ -166,15 +155,9 @@ pub fn tick() {
     }
     let cfg = config::current();
     let f = &cfg.fps;
+    let (fg, pid) = guard::foreground();
 
-    let (fg, pid) = unsafe {
-        let fg = GetForegroundWindow();
-        let mut pid = 0;
-        GetWindowThreadProcessId(fg, Some(&mut pid));
-        (fg, pid)
-    };
-
-    let wanted = if pid == 0 || pid == std::process::id() {
+    let wanted = if pid == 0 || pid == std::process::id() || guard::blocked(pid) {
         false
     } else if f.list_mode() {
         let cached = with(|s| (s.last_pid == pid).then_some(s.last_listed)).flatten();
@@ -220,160 +203,106 @@ pub fn tick() {
         }
     }
 
-    let sample = if wanted { fps::sample(pid) } else { None };
-    match sample {
-        Some(s) if s.fps >= 2 => show(&format!("{}fps {:.0}ms", s.fps, s.frame_ms), fg),
-        Some(s) => show(&format!("{}fps", s.fps), fg),
+    match if wanted { fps::sample(pid) } else { None } {
+        Some(s) => {
+            let text = f.text(s.fps, s.frame_ms);
+            with(|st| {
+                st.text = text;
+                st.fg = fg;
+            });
+            draw();
+        }
         None => hide(),
     }
 }
 
+/// Flash the counter (clip or screenshot saved). False if the counter
+/// isn't on screen, so the caller can show something else instead.
+pub fn flash(screenshot: bool) -> bool {
+    let Ok(look) = config::current().notification.flash.look(screenshot) else {
+        return false;
+    };
+    let Some(hwnd) = with(|s| {
+        let hwnd = s.hwnd?;
+        s.flash = Some((look, Instant::now()));
+        Some(hwnd)
+    })
+    .flatten() else {
+        return false;
+    };
+    unsafe {
+        SetTimer(hwnd, FLASH_TIMER, FLASH_TICK_MS, None);
+    }
+    draw();
+    true
+}
+
+/// How far into the flash we are: 0..1 colour, None when it's over.
+fn flash_now() -> Option<FlashNow> {
+    let (look, started) = with(|s| s.flash).flatten()?;
+    let total = look.ms as f32 / 1000.0;
+    let t = started.elapsed().as_secs_f32() / total;
+    if t >= 1.0 {
+        with(|s| s.flash = None);
+        return None;
+    }
+    // Quick fade in, short hold, slower fade out.
+    let amount = if t < 0.15 {
+        t / 0.15
+    } else if t < 0.4 {
+        1.0
+    } else {
+        let k = 1.0 - (t - 0.4) / 0.6;
+        k * k * (3.0 - 2.0 * k) // smoothstep
+    };
+    Some(FlashNow { look, amount })
+}
+
 fn hide() {
-    if let Some(hwnd) = with(|s| s.hwnd.take()).flatten() {
+    let hwnd = with(|s| {
+        s.flash = None;
+        s.hwnd.take()
+    })
+    .flatten();
+    panel::set_counter(None);
+    if let Some(hwnd) = hwnd {
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
     }
 }
 
-fn font_for(size: u32, background: bool) -> Option<HFONT> {
-    let current = with(|s| s.font).flatten();
-    if let Some((font, sz, bg)) = current {
-        if sz == size && bg == background {
-            return Some(font);
-        }
-        unsafe {
-            let _ = DeleteObject(HGDIOBJ(font.0));
-        }
-    }
-    let font = unsafe {
-        CreateFontW(
-            -(size as i32),
-            0,
-            0,
-            0,
-            600, // semibold
-            0,
-            0,
-            0,
-            1, // DEFAULT_CHARSET
-            0,
-            0,
-            // Plain antialiasing on the see-through version: ClearType's
-            // coloured edges look wrong without a solid background.
-            if background { 5 } else { 4 },
-            0,
-            w!("Segoe UI"),
-        )
-    };
-    if font.is_invalid() {
-        with(|s| s.font = None);
-        return None;
-    }
-    with(|s| s.font = Some((font, size, background)));
-    Some(font)
-}
-
-fn show(text: &str, fg: HWND) {
+/// Render the current text (and flash) and put it in its corner.
+fn draw() {
     let cfg = config::current();
     let f = &cfg.fps;
-    let Some(font) = font_for(f.size, f.background) else { return };
-    let Some((existing, instance)) = with(|s| (s.hwnd, s.instance)) else { return };
-
+    let Ok(look) = f.look() else { return };
+    let Some((existing, instance, text, fg)) = with(|s| (s.hwnd, s.instance, s.text.clone(), s.fg)) else {
+        return;
+    };
+    if text.is_empty() {
+        return;
+    }
     let hwnd = match existing {
         Some(h) => h,
         None => {
-            let created = unsafe {
-                CreateWindowExW(
-                    WS_EX_LAYERED
-                        | WS_EX_TOPMOST
-                        | WS_EX_TOOLWINDOW
-                        | WS_EX_NOACTIVATE
-                        | WS_EX_TRANSPARENT,
-                    w!("YankFps"),
-                    w!("Yank FPS"),
-                    WS_POPUP,
-                    0,
-                    0,
-                    0,
-                    0,
-                    HWND::default(),
-                    HMENU::default(),
-                    instance,
-                    None,
-                )
-            };
-            match created {
-                Ok(h) => {
-                    with(|s| s.hwnd = Some(h));
-                    h
-                }
-                Err(e) => {
-                    warn!("fps counter window failed: {e}");
-                    return;
-                }
-            }
+            let Some(h) = panel::create_window(instance, w!("YankFps")) else { return };
+            with(|s| s.hwnd = Some(h));
+            h
         }
     };
 
-    let mut wide: Vec<u16> = text.encode_utf16().collect();
-    let changed = with(|s| {
-        let changed = s.text != wide;
-        s.text = wide.clone();
-        changed
-    })
-    .unwrap_or(true);
-
-    unsafe {
-        // Measure.
-        let hdc = GetDC(hwnd);
-        let old = SelectObject(hdc, HGDIOBJ(font.0));
-        let mut rect = RECT::default();
-        DrawTextW(hdc, &mut wide, &mut rect, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
-        SelectObject(hdc, old);
-        ReleaseDC(hwnd, hdc);
-        let width = rect.right + 2 * PAD_X + 1; // +1 for the shadow
-        let height = rect.bottom + 2 * PAD_Y + 1;
-
-        // The whole monitor the active window is on (games cover the taskbar).
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        let monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
-        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return;
-        }
-        let m = info.rcMonitor;
-        let left = m.left + MARGIN;
-        let right = m.right - width - MARGIN;
-        let top = m.top + MARGIN;
-        let bottom = m.bottom - height - MARGIN;
-        let (x, y) = match f.corner().unwrap_or(Corner::TopLeft) {
-            Corner::TopLeft => (left, top),
-            Corner::TopRight => (right, top),
-            Corner::BottomRight => (right, bottom),
-            Corner::BottomLeft => (left, bottom),
-        };
-
-        let alpha = (f.opacity.min(100) * 255 / 100) as u8;
-        let flags = if f.background { LWA_ALPHA } else { LWA_COLORKEY | LWA_ALPHA };
-        let _ = SetLayeredWindowAttributes(hwnd, KEY, alpha, flags);
-        // Re-asserted every tick: a game going borderless fullscreen can
-        // end up above other topmost windows.
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            x,
-            y,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-        if changed {
-            let _ = InvalidateRect(hwnd, None, false);
-        }
-    }
+    let bmp = panel::render(&text, &look, None, flash_now());
+    // The whole monitor the active window is on (games cover the taskbar).
+    let Some((monitor, area, _)) = panel::monitor_of(fg) else { return };
+    let corner = f.corner();
+    let (x, y) = panel::corner_pos(area, corner, MARGIN, bmp.w, bmp.h);
+    panel::present(hwnd, x, y, &bmp, 255);
+    panel::set_counter(Some(Placed {
+        rect: RECT { left: x, top: y, right: x + bmp.w, bottom: y + bmp.h },
+        corner,
+        monitor,
+    }));
 }
 
 unsafe extern "system" fn overlay_proc(
@@ -383,50 +312,12 @@ unsafe extern "system" fn overlay_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_ERASEBKGND => LRESULT(1), // all drawn in WM_PAINT
-        WM_PAINT => {
-            let state = with(|s| (s.font, s.text.clone())).and_then(|(font, text)| Some((font?.0, text)));
-            let cfg = config::current();
-            let f = &cfg.fps;
-            let color = COLORREF(f.colorref().unwrap_or(0x00FF_FFFF));
-
-            let mut ps = PAINTSTRUCT::default();
-            let hdc = BeginPaint(hwnd, &mut ps);
-            let mut rect = RECT::default();
-            let _ = GetClientRect(hwnd, &mut rect);
-            if f.background {
-                FillRect(hdc, &rect, HBRUSH(GetStockObject(BLACK_BRUSH).0));
-            } else {
-                let key = CreateSolidBrush(KEY);
-                FillRect(hdc, &rect, key);
-                let _ = DeleteObject(HGDIOBJ(key.0));
+        WM_TIMER if wparam.0 == FLASH_TIMER => {
+            let over = with(|s| s.flash.is_none()).unwrap_or(true) || flash_now().is_none();
+            if over {
+                let _ = KillTimer(hwnd, FLASH_TIMER);
             }
-            if let Some((font, mut text)) = state {
-                let old = SelectObject(hdc, HGDIOBJ(font.0));
-                SetBkMode(hdc, TRANSPARENT);
-                let flags = DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP;
-                if !f.background {
-                    // Thin shadow so white text stays readable on bright scenes.
-                    SetTextColor(hdc, COLORREF(0));
-                    let mut shadow = RECT {
-                        left: PAD_X + 1,
-                        top: PAD_Y + 1,
-                        right: rect.right,
-                        bottom: rect.bottom,
-                    };
-                    DrawTextW(hdc, &mut text, &mut shadow, flags);
-                }
-                SetTextColor(hdc, color);
-                let mut inner = RECT {
-                    left: PAD_X,
-                    top: PAD_Y,
-                    right: rect.right,
-                    bottom: rect.bottom,
-                };
-                DrawTextW(hdc, &mut text, &mut inner, flags);
-                SelectObject(hdc, old);
-            }
-            let _ = EndPaint(hwnd, &ps);
+            draw();
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),

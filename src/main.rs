@@ -22,8 +22,10 @@ mod buffer;
 mod capture;
 mod config;
 mod fps;
+mod guard;
 mod hotkey;
 mod overlay;
+mod panel;
 mod procs;
 mod save;
 mod screenshot;
@@ -59,17 +61,17 @@ fn main() {
         }
     };
 
-    let replay = Arc::new(Replay::new(Duration::from_secs(cfg.buffer_seconds as u64)));
+    let replay = Arc::new(Replay::new(Duration::from_secs(cfg.recording.buffer_seconds as u64)));
 
     match cfg.bitrate_bps() {
         Some(bps) => {
-            let mb = bps / 8 * (cfg.buffer_seconds as u64 + 2) / 1_000_000;
+            let mb = bps / 8 * (cfg.recording.buffer_seconds as u64 + 2) / 1_000_000;
             info!(
                 "buffer: {} s at {} = about {} MB of RAM",
-                cfg.buffer_seconds, cfg.bitrate, mb
+                cfg.recording.buffer_seconds, cfg.recording.bitrate, mb
             );
         }
-        None => warn!("could not read bitrate \"{}\" for the RAM estimate", cfg.bitrate),
+        None => warn!("could not read bitrate \"{}\" for the RAM estimate", cfg.recording.bitrate),
     }
     info!("clips go to {}", cfg.output_dir().display());
 

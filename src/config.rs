@@ -7,38 +7,45 @@ use std::sync::{Arc, RwLock};
 
 use serde::Deserialize;
 
-pub const DEFAULT_TOML: &str = r##"# Yank config. Delete this file to get the defaults back.
+pub const DEFAULT_TOML: &str = r##"# Yank config.
+#
+# Saved changes apply on their own within a second (auto_reload below).
+# Looks, hotkeys and folders change on the spot; only [recording] and
+# [audio] changes restart recording (which empties the replay buffer).
+# Delete this file to get the defaults back.
+#
+# Colours: "white", "black", "red", "green", "yellow", "cyan", "blue",
+# "orange", "magenta", or "#RRGGBB".
+# Corners: "top left", "top right", "bottom right", "bottom left"
+# (or 1, 2, 3, 4 in that order).
+# Padding: one number (pixels on every side) or [sideways, up-down].
 
-# ffmpeg executable: a name on PATH or a full path. Needs ffmpeg 6.1+ (ddagrab).
+# Start Yank when you log in to Windows.
+start_with_windows = false
+
+# Apply saved changes to this file automatically.
+auto_reload = true
+
+# Programs Yank never draws anything over: no FPS counter, no
+# notifications, no flash while one of them (or something it started) is
+# the active window. Clips and screenshots still work. For games whose
+# anti-cheat doesn't tolerate any overlay. Exe names, e.g. ["destiny2"]
+no_overlay = []
+
+
+# ---------------------------------------------------------------------------
+[recording]
+# ffmpeg executable: a name on PATH or a full path. Needs ffmpeg 6.1+.
 ffmpeg = "ffmpeg"
-
-# Where clips are saved. Empty = %USERPROFILE%\Videos\Yank
-# Use single quotes for Windows paths, e.g. 'H:\home\yama\Videos\Yank'
-# (in double quotes every \ would have to be written as \\).
-output_dir = ""
-
-# Clip format: "mp4", "mkv" or "mov" (same video/audio inside, no re-encode).
-clip_format = "mp4"
-
-# Hotkeys. Modifiers: Ctrl, Alt, Shift, Win.
-# Keys: A-Z, 0-9, F1-F24, PrintScreen, Pause, ScrollLock, Insert, Delete,
-# Home, End, PageUp, PageDown, Space.
-hotkey = "Alt+F10"
-# Screenshot of the recorded monitor. "" = no screenshot hotkey.
-screenshot_hotkey = "Ctrl+Shift+I"
-
-# Screenshot format: "png" (lossless) or "jpg" (smaller).
-screenshot_format = "png"
-# Where screenshots go. Empty = the same folder as the clips.
-screenshot_dir = ""
-
-# Seconds of the past kept in RAM (and saved when you press the hotkey).
-buffer_seconds = 120
 
 # Monitor to record (0 = main screen).
 monitor = 0
 framerate = 60
 draw_mouse = true
+
+# Seconds of the past kept in RAM (and saved when you press the clip hotkey).
+# Changing this doesn't restart recording.
+buffer_seconds = 120
 
 # Video encoder: h264_amf, hevc_amf, av1_amf, h264_nvenc, hevc_nvenc, libx264...
 encoder = "h264_amf"
@@ -50,30 +57,106 @@ bitrate = "20M"
 # "none" = no filter at all.
 video_filter = ""
 
-# Audio in clips:
-#   "system" = everything your default speakers/headphones play
-#   "apps"   = only the programs in audio_apps (and their child processes)
-#   "off"    = silent clips
-audio = "system"
-
-# Programs recorded when audio = "apps", by exe name ("Discord.exe" or
-# just "discord"). Programs that start later are picked up within 2 s.
-# Find the name in Task Manager > Details.
-audio_apps = []
-audio_bitrate = "160k"
-
-# Show a small notification when a clip is saved (errors always show).
-notifications = true
-# Corner: "top left", "top right", "bottom right" or "bottom left"
-# (or 1, 2, 3, 4 in that order).
-notification_position = "bottom right"
-
-# Start Yank when you log in to Windows.
-start_with_windows = false
-
 # Extra ffmpeg arguments added after the encoder settings,
 # e.g. ["-quality", "quality"]
 extra_encoder_args = []
+
+
+# ---------------------------------------------------------------------------
+[audio]
+#   "system" = everything your default speakers/headphones play
+#   "apps"   = only the programs in apps (and what they start)
+#   "off"    = silent clips
+mode = "system"
+
+# Programs recorded when mode = "apps", by exe name ("Discord.exe" or just
+# "discord"). Programs that start later are picked up within 2 s.
+# Find the name in Task Manager > Details.
+apps = []
+
+bitrate = "160k"
+
+
+# ---------------------------------------------------------------------------
+[hotkeys]
+# Modifiers: Ctrl, Alt, Shift, Win. Keys: A-Z, 0-9, F1-F24, PrintScreen,
+# Pause, ScrollLock, Insert, Delete, Home, End, PageUp, PageDown, Space.
+# "" = no hotkey (the tray menu still works).
+clip = "Alt+F10"
+screenshot = "Ctrl+Shift+I"
+fps = "Ctrl+Shift+O"
+
+
+# ---------------------------------------------------------------------------
+[clips]
+# Empty = %USERPROFILE%\Videos\Yank
+# Single quotes for Windows paths, e.g. 'D:\videos\Yank'
+# (or forward slashes: "D:/videos/Yank").
+folder = ""
+# "mp4", "mkv" or "mov" (same video/audio inside, no re-encode).
+format = "mp4"
+
+
+# ---------------------------------------------------------------------------
+[screenshots]
+# Empty = the clips folder.
+folder = ""
+# "png" (lossless) or "jpg" (smaller).
+format = "png"
+
+
+# ---------------------------------------------------------------------------
+# Notifications. Messages from Yank (errors, "Config reloaded", recording
+# stopped...) always use the full box. For saved clips and screenshots:
+#   "full"    = the full box: "Clip saved (120 s)" and the file name
+#   "minimal" = small text like the FPS counter: "Clip saved"
+#   "flash"   = no notification: the FPS counter flashes a colour
+#               (minimal is used when the counter isn't on screen)
+#   "off"     = nothing
+# When the FPS counter is in the same corner, notifications go next to it
+# (minimal) or under it (full, above it in bottom corners) and never move it.
+[notification]
+style = "full"
+position = "bottom right"
+# Short sound when a clip or screenshot is saved but nothing can be shown
+# (style = "off", or a no_overlay program is in front).
+beep = false
+
+# How the full box looks.
+size = 18
+color = "white"
+opacity = 100
+background = true
+background_color = "black"
+background_opacity = 85
+padding = [16, 10]
+radius = 6
+
+[notification.minimal]
+size = 16
+color = "white"
+opacity = 100
+background = true
+background_color = "black"
+background_opacity = 75
+padding = [8, 3]
+radius = 4
+
+[notification.flash]
+# "box" = the counter's box fades to the colour and back
+# "border" = a coloured outline fades in and out
+mode = "box"
+# Whole flash in milliseconds (fade in, hold, fade out).
+ms = 600
+# Outline thickness in pixels (border mode).
+border = 2
+clip = "red"
+screenshot = "white"
+# Text colour during the flash (box mode). "auto" = black on bright
+# colours, white on dark ones.
+clip_text = "auto"
+screenshot_text = "auto"
+
 
 # ---------------------------------------------------------------------------
 # FPS counter: tiny text in a corner like "144fps 7ms" (frames per second and
@@ -97,152 +180,559 @@ extra_encoder_args = []
 [fps]
 # On when Yank starts. The hotkey toggles it either way.
 enabled = true
-# Toggle the counter. "" = no hotkey.
-hotkey = "Ctrl+Shift+O"
 # "list" = only while a program in apps is the active window (programs it
 #          starts count too: "steam" covers games launched from Steam, and
 #          Steam's own window)
 # "auto" = any active window that draws frames (browsers playing video too)
 mode = "list"
-# Exe names like in audio_apps, e.g. ["eldenring", "cs2.exe"]
+# Exe names like in [audio] apps, e.g. ["steam", "eldenring", "cs2.exe"]
 apps = []
-# Corner: "top left", "top right", "bottom right" or "bottom left" (or 1-4)
+# What to show, in this order: "fps", "ms", or both ("fps ms", "ms fps").
+counter = "fps ms"
 position = "top left"
-# "white", "green", "yellow", "cyan", "red" or "#RRGGBB"
-color = "white"
-# Text height in pixels.
+
 size = 16
-# 10-100 (%). 100 = solid.
+color = "white"
 opacity = 100
-# Black box behind the text (false = just the text with a thin shadow).
+# Box behind the text (false = just the text with a thin shadow).
 background = false
+background_color = "black"
+background_opacity = 60
+padding = [6, 2]
+radius = 4
 "##;
+
+type Unknown = BTreeMap<String, toml::Value>;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub start_with_windows: bool,
+    pub auto_reload: bool,
+    pub no_overlay: Vec<String>,
+    pub recording: Recording,
+    pub audio: Audio,
+    pub hotkeys: Hotkeys,
+    pub clips: Clips,
+    pub screenshots: Screenshots,
+    pub notification: Notification,
+    pub fps: Fps,
+    /// Anything not known (old or misspelled settings), warned about on load.
+    #[serde(flatten)]
+    pub unknown: Unknown,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Recording {
     pub ffmpeg: String,
-    pub output_dir: String,
-    pub hotkey: String,
-    pub clip_format: String,
-    pub screenshot_hotkey: String,
-    pub screenshot_format: String,
-    pub screenshot_dir: String,
-    pub buffer_seconds: u32,
     pub monitor: u32,
     pub framerate: u32,
     pub draw_mouse: bool,
+    pub buffer_seconds: u32,
     pub encoder: String,
     pub bitrate: String,
     pub video_filter: String,
-    pub audio: String,
-    pub audio_apps: Vec<String>,
-    pub audio_bitrate: String,
     pub extra_encoder_args: Vec<String>,
-    pub notifications: bool,
-    #[serde(deserialize_with = "string_or_number")]
-    pub notification_position: String,
-    pub start_with_windows: bool,
-    pub fps: FpsConfig,
-    /// Anything not known (old or misspelled settings), warned about on load.
     #[serde(flatten)]
-    pub unknown: BTreeMap<String, toml::Value>,
+    pub unknown: Unknown,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Audio {
+    pub mode: String,
+    pub apps: Vec<String>,
+    pub bitrate: String,
+    #[serde(flatten)]
+    pub unknown: Unknown,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Hotkeys {
+    pub clip: String,
+    pub screenshot: String,
+    pub fps: String,
+    #[serde(flatten)]
+    pub unknown: Unknown,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Clips {
+    pub folder: String,
+    pub format: String,
+    #[serde(flatten)]
+    pub unknown: Unknown,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Screenshots {
+    pub folder: String,
+    pub format: String,
+    #[serde(flatten)]
+    pub unknown: Unknown,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Notification {
+    pub style: String,
+    #[serde(deserialize_with = "string_or_number")]
+    pub position: String,
+    pub beep: bool,
+    pub size: u32,
+    pub color: String,
+    pub opacity: u32,
+    pub background: bool,
+    pub background_color: String,
+    pub background_opacity: u32,
+    pub padding: Padding,
+    pub radius: u32,
+    pub minimal: Minimal,
+    pub flash: Flash,
+    #[serde(flatten)]
+    pub unknown: Unknown,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Minimal {
+    pub size: u32,
+    pub color: String,
+    pub opacity: u32,
+    pub background: bool,
+    pub background_color: String,
+    pub background_opacity: u32,
+    pub padding: Padding,
+    pub radius: u32,
+    #[serde(flatten)]
+    pub unknown: Unknown,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Flash {
+    pub mode: String,
+    pub ms: u32,
+    pub border: u32,
+    pub clip: String,
+    pub screenshot: String,
+    pub clip_text: String,
+    pub screenshot_text: String,
+    #[serde(flatten)]
+    pub unknown: Unknown,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Fps {
+    pub enabled: bool,
+    pub mode: String,
+    pub apps: Vec<String>,
+    pub counter: String,
+    #[serde(deserialize_with = "string_or_number")]
+    pub position: String,
+    pub size: u32,
+    pub color: String,
+    pub opacity: u32,
+    pub background: bool,
+    pub background_color: String,
+    pub background_opacity: u32,
+    pub padding: Padding,
+    pub radius: u32,
+    #[serde(flatten)]
+    pub unknown: Unknown,
+}
+
+/// `4` or `[6, 2]` (sideways, up-down).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Padding {
+    pub x: u32,
+    pub y: u32,
+}
+
+impl<'de> Deserialize<'de> for Padding {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let bad = || serde::de::Error::custom("padding: use a number or [sideways, up-down]");
+        let num = |v: &toml::Value| v.as_integer().filter(|n| (0..=64).contains(n)).map(|n| n as u32);
+        match toml::Value::deserialize(d)? {
+            v @ toml::Value::Integer(_) => {
+                let n = num(&v).ok_or_else(bad)?;
+                Ok(Padding { x: n, y: n })
+            }
+            toml::Value::Array(a) if a.len() == 2 => Ok(Padding {
+                x: num(&a[0]).ok_or_else(bad)?,
+                y: num(&a[1]).ok_or_else(bad)?,
+            }),
+            _ => Err(bad()),
+        }
+    }
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
+            start_with_windows: false,
+            auto_reload: true,
+            no_overlay: Vec::new(),
+            recording: Recording::default(),
+            audio: Audio::default(),
+            hotkeys: Hotkeys::default(),
+            clips: Clips::default(),
+            screenshots: Screenshots::default(),
+            notification: Notification::default(),
+            fps: Fps::default(),
+            unknown: Unknown::new(),
+        }
+    }
+}
+
+impl Default for Recording {
+    fn default() -> Self {
+        Self {
             ffmpeg: "ffmpeg".into(),
-            output_dir: String::new(),
-            hotkey: "Alt+F10".into(),
-            clip_format: "mp4".into(),
-            screenshot_hotkey: "Ctrl+Shift+I".into(),
-            screenshot_format: "png".into(),
-            screenshot_dir: String::new(),
-            buffer_seconds: 120,
             monitor: 0,
             framerate: 60,
             draw_mouse: true,
+            buffer_seconds: 120,
             encoder: "h264_amf".into(),
             bitrate: "20M".into(),
             video_filter: String::new(),
-            audio: "system".into(),
-            audio_apps: Vec::new(),
-            audio_bitrate: "160k".into(),
             extra_encoder_args: Vec::new(),
-            notifications: true,
-            notification_position: "bottom right".into(),
-            start_with_windows: false,
-            fps: FpsConfig::default(),
-            unknown: BTreeMap::new(),
+            unknown: Unknown::new(),
         }
     }
 }
 
-/// The [fps] section.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
-pub struct FpsConfig {
-    pub enabled: bool,
-    pub hotkey: String,
-    pub mode: String,
-    pub apps: Vec<String>,
-    #[serde(deserialize_with = "string_or_number")]
-    pub position: String,
-    pub color: String,
-    pub size: u32,
-    pub opacity: u32,
-    pub background: bool,
-    #[serde(flatten)]
-    pub unknown: BTreeMap<String, toml::Value>,
+impl Default for Audio {
+    fn default() -> Self {
+        Self {
+            mode: "system".into(),
+            apps: Vec::new(),
+            bitrate: "160k".into(),
+            unknown: Unknown::new(),
+        }
+    }
 }
 
-impl Default for FpsConfig {
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Self {
+            clip: "Alt+F10".into(),
+            screenshot: "Ctrl+Shift+I".into(),
+            fps: "Ctrl+Shift+O".into(),
+            unknown: Unknown::new(),
+        }
+    }
+}
+
+impl Default for Clips {
+    fn default() -> Self {
+        Self { folder: String::new(), format: "mp4".into(), unknown: Unknown::new() }
+    }
+}
+
+impl Default for Screenshots {
+    fn default() -> Self {
+        Self { folder: String::new(), format: "png".into(), unknown: Unknown::new() }
+    }
+}
+
+impl Default for Notification {
+    fn default() -> Self {
+        Self {
+            style: "full".into(),
+            position: "bottom right".into(),
+            beep: false,
+            size: 18,
+            color: "white".into(),
+            opacity: 100,
+            background: true,
+            background_color: "black".into(),
+            background_opacity: 85,
+            padding: Padding { x: 16, y: 10 },
+            radius: 6,
+            minimal: Minimal::default(),
+            flash: Flash::default(),
+            unknown: Unknown::new(),
+        }
+    }
+}
+
+impl Default for Minimal {
+    fn default() -> Self {
+        Self {
+            size: 16,
+            color: "white".into(),
+            opacity: 100,
+            background: true,
+            background_color: "black".into(),
+            background_opacity: 75,
+            padding: Padding { x: 8, y: 3 },
+            radius: 4,
+            unknown: Unknown::new(),
+        }
+    }
+}
+
+impl Default for Flash {
+    fn default() -> Self {
+        Self {
+            mode: "box".into(),
+            ms: 600,
+            border: 2,
+            clip: "red".into(),
+            screenshot: "white".into(),
+            clip_text: "auto".into(),
+            screenshot_text: "auto".into(),
+            unknown: Unknown::new(),
+        }
+    }
+}
+
+impl Default for Fps {
     fn default() -> Self {
         Self {
             enabled: true,
-            hotkey: "Ctrl+Shift+O".into(),
             mode: "list".into(),
             apps: Vec::new(),
+            counter: "fps ms".into(),
             position: "top left".into(),
-            color: "white".into(),
             size: 16,
+            color: "white".into(),
             opacity: 100,
             background: false,
-            unknown: BTreeMap::new(),
+            background_color: "black".into(),
+            background_opacity: 60,
+            padding: Padding { x: 6, y: 2 },
+            radius: 4,
+            unknown: Unknown::new(),
         }
     }
 }
 
-impl FpsConfig {
+/// An RGB colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rgb(pub u8, pub u8, pub u8);
+
+impl Rgb {
+    /// Perceived brightness, 0..1.
+    pub fn brightness(self) -> f32 {
+        (0.299 * self.0 as f32 + 0.587 * self.1 as f32 + 0.114 * self.2 as f32) / 255.0
+    }
+
+    /// Readable text on this colour.
+    pub fn contrast(self) -> Rgb {
+        if self.brightness() > 0.55 {
+            Rgb(0, 0, 0)
+        } else {
+            Rgb(255, 255, 255)
+        }
+    }
+}
+
+pub fn parse_color(text: &str) -> Option<Rgb> {
+    let c = text.trim().to_lowercase();
+    let rgb: u32 = match c.as_str() {
+        "white" => 0xFFFFFF,
+        "black" => 0x000000,
+        "red" => 0xFF3333,
+        "green" => 0x4CFF4C,
+        "yellow" => 0xFFE14C,
+        "cyan" => 0x4CE8FF,
+        "blue" => 0x4C8CFF,
+        "orange" => 0xFF9A2E,
+        "magenta" => 0xFF4CFF,
+        _ => {
+            let hex = c.strip_prefix('#')?;
+            if hex.len() != 6 {
+                return None;
+            }
+            u32::from_str_radix(hex, 16).ok()?
+        }
+    };
+    Some(Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8))
+}
+
+/// Everything the panel drawing needs to know about a look
+/// (FPS counter, full notification, minimal notification).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    pub size: u32,
+    pub color: Rgb,
+    /// 0..1
+    pub opacity: f32,
+    pub background: bool,
+    pub background_color: Rgb,
+    /// 0..1
+    pub background_opacity: f32,
+    pub padding: Padding,
+    pub radius: u32,
+    /// Bold-ish (the counter) or normal weight (notifications).
+    pub semibold: bool,
+}
+
+/// Shared checks for the look settings of one section.
+#[allow(clippy::too_many_arguments)]
+fn look(
+    section: &str,
+    size: u32,
+    color: &str,
+    opacity: u32,
+    background: bool,
+    background_color: &str,
+    background_opacity: u32,
+    padding: Padding,
+    radius: u32,
+    semibold: bool,
+) -> Result<Look, String> {
+    let color_of = |key: &str, v: &str| {
+        parse_color(v).ok_or_else(|| {
+            format!("[{section}] {key} \"{v}\": use white, black, red, green, yellow, cyan, blue, orange, magenta or \"#RRGGBB\"")
+        })
+    };
+    if !(8..=72).contains(&size) {
+        return Err(format!("[{section}] size must be between 8 and 72"));
+    }
+    if !(10..=100).contains(&opacity) {
+        return Err(format!("[{section}] opacity must be between 10 and 100"));
+    }
+    if background_opacity > 100 {
+        return Err(format!("[{section}] background_opacity must be between 0 and 100"));
+    }
+    if radius > 32 {
+        return Err(format!("[{section}] radius must be between 0 and 32"));
+    }
+    Ok(Look {
+        size,
+        color: color_of("color", color)?,
+        opacity: opacity as f32 / 100.0,
+        background,
+        background_color: color_of("background_color", background_color)?,
+        background_opacity: background_opacity as f32 / 100.0,
+        padding,
+        radius,
+        semibold,
+    })
+}
+
+impl Fps {
     /// Only while a listed program is in front (false = "auto").
     pub fn list_mode(&self) -> bool {
         self.mode != "auto"
     }
 
-    pub fn corner(&self) -> Option<Corner> {
-        parse_corner(&self.position)
+    pub fn corner(&self) -> Corner {
+        parse_corner(&self.position).unwrap_or(Corner::TopLeft)
     }
 
-    /// Text colour as 0x00BBGGRR (Win32 COLORREF).
-    pub fn colorref(&self) -> Option<u32> {
-        let c = self.color.trim().to_lowercase();
-        let rgb = match c.as_str() {
-            "white" => 0xFFFFFF,
-            "green" => 0x4CFF4C,
-            "yellow" => 0xFFE14C,
-            "cyan" => 0x4CE8FF,
-            "red" => 0xFF4C4C,
-            _ => {
-                let hex = c.strip_prefix('#')?;
-                if hex.len() != 6 {
-                    return None;
-                }
-                u32::from_str_radix(hex, 16).ok()?
-            }
+    pub fn look(&self) -> Result<Look, String> {
+        look(
+            "fps",
+            self.size,
+            &self.color,
+            self.opacity,
+            self.background,
+            &self.background_color,
+            self.background_opacity,
+            self.padding,
+            self.radius,
+            true,
+        )
+    }
+
+    /// The counter text for one sample, e.g. "144fps 7ms".
+    pub fn text(&self, fps: u32, frame_ms: f64) -> String {
+        let parts: Vec<String> = self
+            .counter
+            .split_whitespace()
+            .filter_map(|p| match p {
+                "fps" => Some(format!("{fps}fps")),
+                // Below 2 fps the frame time is just "how long since the last frame".
+                "ms" if fps >= 2 => Some(format!("{frame_ms:.0}ms")),
+                _ => None,
+            })
+            .collect();
+        if parts.is_empty() {
+            format!("{fps}fps")
+        } else {
+            parts.join(" ")
+        }
+    }
+}
+
+impl Notification {
+    pub fn corner(&self) -> Corner {
+        parse_corner(&self.position).unwrap_or(Corner::BottomRight)
+    }
+
+    pub fn full_look(&self) -> Result<Look, String> {
+        look(
+            "notification",
+            self.size,
+            &self.color,
+            self.opacity,
+            self.background,
+            &self.background_color,
+            self.background_opacity,
+            self.padding,
+            self.radius,
+            false,
+        )
+    }
+
+    pub fn minimal_look(&self) -> Result<Look, String> {
+        let m = &self.minimal;
+        look(
+            "notification.minimal",
+            m.size,
+            &m.color,
+            m.opacity,
+            m.background,
+            &m.background_color,
+            m.background_opacity,
+            m.padding,
+            m.radius,
+            true,
+        )
+    }
+}
+
+/// What a flash looks like (checked colours).
+#[derive(Debug, Clone, Copy)]
+pub struct FlashLook {
+    pub color: Rgb,
+    pub text: Rgb,
+    pub border: Option<u32>,
+    pub ms: u32,
+}
+
+impl Flash {
+    pub fn look(&self, screenshot: bool) -> Result<FlashLook, String> {
+        let (key, color, text) = if screenshot {
+            ("screenshot", &self.screenshot, &self.screenshot_text)
+        } else {
+            ("clip", &self.clip, &self.clip_text)
         };
-        let (r, g, b) = (rgb >> 16 & 0xFF, rgb >> 8 & 0xFF, rgb & 0xFF);
-        Some(b << 16 | g << 8 | r)
+        let color = parse_color(color).ok_or_else(|| {
+            format!("[notification.flash] {key} \"{color}\": use a colour name or \"#RRGGBB\"")
+        })?;
+        let text = if text.trim().eq_ignore_ascii_case("auto") {
+            color.contrast()
+        } else {
+            parse_color(text).ok_or_else(|| {
+                format!("[notification.flash] {key}_text \"{text}\": use \"auto\", a colour name or \"#RRGGBB\"")
+            })?
+        };
+        Ok(FlashLook {
+            color,
+            text,
+            border: (self.mode == "border").then_some(self.border.max(1)),
+            ms: self.ms,
+        })
     }
 }
 
@@ -257,12 +747,22 @@ fn string_or_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D:
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Corner {
     TopLeft,
     TopRight,
     BottomRight,
     BottomLeft,
+}
+
+impl Corner {
+    pub fn top(self) -> bool {
+        matches!(self, Corner::TopLeft | Corner::TopRight)
+    }
+
+    pub fn left(self) -> bool {
+        matches!(self, Corner::TopLeft | Corner::BottomLeft)
+    }
 }
 
 /// "top left", "Top-Right", "3"...
@@ -279,7 +779,7 @@ fn parse_corner(text: &str) -> Option<Corner> {
 
 static CURRENT: RwLock<Option<Arc<Config>>> = RwLock::new(None);
 
-/// The config in use (replaced by Reload config).
+/// The config in use (replaced on reload).
 pub fn current() -> Arc<Config> {
     CURRENT
         .read()
@@ -301,121 +801,148 @@ pub fn load(path: &Path) -> Result<Config, String> {
     let text = fs::read_to_string(path)
         .map_err(|e| format!("can't read {}: {e}", path.display()))?;
     let mut cfg: Config =
-        toml::from_str(&text).map_err(|e| format!("{} is not valid: {e}", path.display()))?;
+        toml::from_str(&text).map_err(|e| format!("yank.toml is not valid: {e}"))?;
     cfg.normalize();
-    for key in cfg.unknown.keys() {
-        warn!("{}: unknown setting \"{key}\" ignored", path.display());
-    }
-    for key in cfg.fps.unknown.keys() {
-        warn!("{}: unknown setting \"{key}\" in [fps] ignored", path.display());
-    }
+    cfg.warn_unknown(path);
     cfg.validate()?;
     Ok(cfg)
 }
 
 impl Config {
+    fn warn_unknown(&self, path: &Path) {
+        let sections: [(&str, &Unknown); 10] = [
+            ("", &self.unknown),
+            ("[recording] ", &self.recording.unknown),
+            ("[audio] ", &self.audio.unknown),
+            ("[hotkeys] ", &self.hotkeys.unknown),
+            ("[clips] ", &self.clips.unknown),
+            ("[screenshots] ", &self.screenshots.unknown),
+            ("[notification] ", &self.notification.unknown),
+            ("[notification.minimal] ", &self.notification.minimal.unknown),
+            ("[notification.flash] ", &self.notification.flash.unknown),
+            ("[fps] ", &self.fps.unknown),
+        ];
+        for (section, unknown) in sections {
+            for key in unknown.keys() {
+                warn!("{}: unknown setting {section}\"{key}\" ignored", path.display());
+            }
+        }
+    }
+
     /// Case and spelling variants: "MKV" -> "mkv", "jpeg" -> "jpg".
     fn normalize(&mut self) {
-        self.clip_format = self.clip_format.trim().trim_start_matches('.').to_lowercase();
-        self.screenshot_format = self
-            .screenshot_format
-            .trim()
-            .trim_start_matches('.')
-            .to_lowercase();
-        if self.screenshot_format == "jpeg" {
-            self.screenshot_format = "jpg".into();
+        let fmt = |s: &str| s.trim().trim_start_matches('.').to_lowercase();
+        self.clips.format = fmt(&self.clips.format);
+        self.screenshots.format = fmt(&self.screenshots.format);
+        if self.screenshots.format == "jpeg" {
+            self.screenshots.format = "jpg".into();
         }
-        self.audio = self.audio.trim().to_lowercase();
+        self.audio.mode = self.audio.mode.trim().to_lowercase();
         self.fps.mode = self.fps.mode.trim().to_lowercase();
+        self.fps.counter = self.fps.counter.trim().to_lowercase();
+        self.notification.style = self.notification.style.trim().to_lowercase();
+        self.notification.flash.mode = self.notification.flash.mode.trim().to_lowercase();
     }
 
     fn validate(&self) -> Result<(), String> {
-        if !matches!(self.clip_format.as_str(), "mp4" | "mkv" | "mov") {
-            return Err(format!(
-                "clip_format \"{}\" isn't supported: use \"mp4\", \"mkv\" or \"mov\"",
-                self.clip_format
-            ));
+        let r = &self.recording;
+        if !(5..=3600).contains(&r.buffer_seconds) {
+            return Err("[recording] buffer_seconds must be between 5 and 3600".into());
         }
-        if !matches!(self.screenshot_format.as_str(), "png" | "jpg") {
-            return Err(format!(
-                "screenshot_format \"{}\" isn't supported: use \"png\" or \"jpg\"",
-                self.screenshot_format
-            ));
+        if !(1..=240).contains(&r.framerate) {
+            return Err("[recording] framerate must be between 1 and 240".into());
         }
-        crate::hotkey::parse(&self.hotkey).map_err(|e| format!("hotkey: {e}"))?;
-        if !self.screenshot_hotkey.trim().is_empty() {
-            crate::hotkey::parse(&self.screenshot_hotkey)
-                .map_err(|e| format!("screenshot_hotkey: {e}"))?;
+        if r.encoder.trim().is_empty() {
+            return Err("[recording] encoder can't be empty".into());
         }
-        if !(5..=3600).contains(&self.buffer_seconds) {
-            return Err("buffer_seconds must be between 5 and 3600".into());
-        }
-        if !(1..=240).contains(&self.framerate) {
-            return Err("framerate must be between 1 and 240".into());
-        }
-        if !matches!(self.audio.as_str(), "system" | "apps" | "off") {
-            return Err("audio must be \"system\", \"apps\" or \"off\"".into());
-        }
-        if self.audio == "apps" && self.audio_apps.iter().all(|a| a.trim().is_empty()) {
-            return Err("audio = \"apps\" needs at least one program in audio_apps".into());
-        }
-        if self.corner().is_none() {
-            return Err(format!(
-                "notification_position \"{}\" isn't a corner: use \"top left\", \"top right\", \"bottom right\" or \"bottom left\" (or 1-4)",
-                self.notification_position
-            ));
-        }
-        if self.encoder.trim().is_empty() {
-            return Err("encoder can't be empty".into());
-        }
-        self.validate_fps()
-    }
 
-    fn validate_fps(&self) -> Result<(), String> {
-        let f = &self.fps;
-        if !f.hotkey.trim().is_empty() {
-            crate::hotkey::parse(&f.hotkey).map_err(|e| format!("[fps] hotkey: {e}"))?;
+        if !matches!(self.audio.mode.as_str(), "system" | "apps" | "off") {
+            return Err("[audio] mode must be \"system\", \"apps\" or \"off\"".into());
         }
+        if self.audio.mode == "apps" && self.audio.apps.iter().all(|a| a.trim().is_empty()) {
+            return Err("[audio] mode = \"apps\" needs at least one program in apps".into());
+        }
+
+        let h = &self.hotkeys;
+        for (name, key) in [("clip", &h.clip), ("screenshot", &h.screenshot), ("fps", &h.fps)] {
+            if !key.trim().is_empty() {
+                crate::hotkey::parse(key).map_err(|e| format!("[hotkeys] {name}: {e}"))?;
+            }
+        }
+
+        if !matches!(self.clips.format.as_str(), "mp4" | "mkv" | "mov") {
+            return Err(format!(
+                "[clips] format \"{}\" isn't supported: use \"mp4\", \"mkv\" or \"mov\"",
+                self.clips.format
+            ));
+        }
+        if !matches!(self.screenshots.format.as_str(), "png" | "jpg") {
+            return Err(format!(
+                "[screenshots] format \"{}\" isn't supported: use \"png\" or \"jpg\"",
+                self.screenshots.format
+            ));
+        }
+
+        let n = &self.notification;
+        if !matches!(n.style.as_str(), "full" | "minimal" | "flash" | "off") {
+            return Err(format!(
+                "[notification] style \"{}\": use \"full\", \"minimal\", \"flash\" or \"off\"",
+                n.style
+            ));
+        }
+        corner_ok("notification", &n.position)?;
+        n.full_look()?;
+        n.minimal_look()?;
+        if !matches!(n.flash.mode.as_str(), "box" | "border") {
+            return Err(format!(
+                "[notification.flash] mode \"{}\": use \"box\" or \"border\"",
+                n.flash.mode
+            ));
+        }
+        if !(150..=3000).contains(&n.flash.ms) {
+            return Err("[notification.flash] ms must be between 150 and 3000".into());
+        }
+        if n.flash.border > 16 {
+            return Err("[notification.flash] border must be between 1 and 16".into());
+        }
+        n.flash.look(false)?;
+        n.flash.look(true)?;
+
+        let f = &self.fps;
         if !matches!(f.mode.as_str(), "list" | "auto") {
             return Err(format!("[fps] mode \"{}\": use \"list\" or \"auto\"", f.mode));
         }
-        if f.corner().is_none() {
+        let tokens: Vec<&str> = f.counter.split_whitespace().collect();
+        if tokens.is_empty() || tokens.iter().any(|t| !matches!(*t, "fps" | "ms")) {
             return Err(format!(
-                "[fps] position \"{}\" isn't a corner: use \"top left\", \"top right\", \"bottom right\" or \"bottom left\" (or 1-4)",
-                f.position
+                "[fps] counter \"{}\": use \"fps\", \"ms\" or both, e.g. \"fps ms\"",
+                f.counter
             ));
         }
-        if f.colorref().is_none() {
-            return Err(format!(
-                "[fps] color \"{}\": use white, green, yellow, cyan, red or \"#RRGGBB\"",
-                f.color
-            ));
-        }
-        if !(8..=72).contains(&f.size) {
-            return Err("[fps] size must be between 8 and 72".into());
-        }
-        if !(10..=100).contains(&f.opacity) {
-            return Err("[fps] opacity must be between 10 and 100".into());
-        }
+        corner_ok("fps", &f.position)?;
+        f.look()?;
         Ok(())
     }
 
-    /// Where notifications go.
-    pub fn corner(&self) -> Option<Corner> {
-        parse_corner(&self.notification_position)
-    }
-
-    pub fn screenshot_dir(&self) -> PathBuf {
-        let dir = self.screenshot_dir.trim();
-        if dir.is_empty() {
-            self.output_dir()
-        } else {
-            PathBuf::from(dir)
-        }
+    /// Does going from `old` to this config need ffmpeg restarted?
+    /// (buffer_seconds doesn't: the buffer is just trimmed or allowed to grow.)
+    pub fn needs_restart(&self, old: &Config) -> bool {
+        let (a, b) = (&self.recording, &old.recording);
+        a.ffmpeg != b.ffmpeg
+            || a.monitor != b.monitor
+            || a.framerate != b.framerate
+            || a.draw_mouse != b.draw_mouse
+            || a.encoder != b.encoder
+            || a.bitrate != b.bitrate
+            || a.video_filter != b.video_filter
+            || a.extra_encoder_args != b.extra_encoder_args
+            || self.audio.mode != old.audio.mode
+            || self.audio.apps != old.audio.apps
+            || self.audio.bitrate != old.audio.bitrate
     }
 
     pub fn output_dir(&self) -> PathBuf {
-        let dir = self.output_dir.trim();
+        let dir = self.clips.folder.trim();
         if !dir.is_empty() {
             return PathBuf::from(dir);
         }
@@ -426,9 +953,18 @@ impl Config {
             .join("Yank")
     }
 
+    pub fn screenshot_dir(&self) -> PathBuf {
+        let dir = self.screenshots.folder.trim();
+        if dir.is_empty() {
+            self.output_dir()
+        } else {
+            PathBuf::from(dir)
+        }
+    }
+
     /// "20M" -> 20_000_000. Only used for the RAM estimate.
     pub fn bitrate_bps(&self) -> Option<u64> {
-        let s = self.bitrate.trim();
+        let s = self.recording.bitrate.trim();
         let (num, mul) = match s.chars().last()? {
             'k' | 'K' => (&s[..s.len() - 1], 1e3),
             'm' | 'M' => (&s[..s.len() - 1], 1e6),
@@ -437,4 +973,12 @@ impl Config {
         };
         num.trim().parse::<f64>().ok().map(|n| (n * mul) as u64)
     }
+}
+
+fn corner_ok(section: &str, text: &str) -> Result<(), String> {
+    parse_corner(text).map(|_| ()).ok_or_else(|| {
+        format!(
+            "[{section}] position \"{text}\" isn't a corner: use \"top left\", \"top right\", \"bottom right\" or \"bottom left\" (or 1-4)"
+        )
+    })
 }

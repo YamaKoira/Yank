@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM};
@@ -14,16 +15,20 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotK
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, MessageBoxW,
     PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, TranslateMessage,
-    HMENU, MB_ICONERROR, MB_OK, MSG, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
+    KillTimer, SetTimer, HMENU, MB_ICONERROR, MB_OK, MSG, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
     WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
-use crate::{app, config, hotkey, overlay, toast, tray, winapi};
+use crate::toast::Kind;
+use crate::{app, config, guard, hotkey, overlay, toast, tray, winapi};
 
 /// Tray icon callback.
 pub const WM_TRAY: u32 = WM_APP + 1;
-/// A notification from another thread; lParam is a Box<String>.
-const WM_NOTIFY_TEXT: u32 = WM_APP + 2;
+/// A notification from another thread; lParam is a Box<Note>.
+const WM_NOTE: u32 = WM_APP + 2;
+/// Checks yank.toml for saved changes (auto_reload).
+const RELOAD_TIMER: usize = 8;
+const RELOAD_CHECK_MS: u32 = 1000;
 
 const HOTKEY_SAVE: i32 = 1;
 const HOTKEY_SCREENSHOT: i32 = 2;
@@ -31,11 +36,25 @@ const HOTKEY_FPS: i32 = 3;
 
 static MAIN_HWND: AtomicUsize = AtomicUsize::new(0);
 /// Notifications sent before the window exists (e.g. ffmpeg missing).
-static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static PENDING: Mutex<Vec<Note>> = Mutex::new(Vec::new());
 
 thread_local! {
     /// Explorer broadcasts this after it restarts: re-add the tray icon.
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+    /// yank.toml's modified time when it was last loaded.
+    static CONFIG_MTIME: Cell<Option<SystemTime>> = const { Cell::new(None) };
+}
+
+/// Something to tell the user.
+pub enum Note {
+    /// Yank's own messages ("Config reloaded"...): full box unless
+    /// notifications are off.
+    Info(String),
+    /// Always shown (full box).
+    Error(String),
+    /// A saved clip: `details` is the full text, the rest picks the look.
+    Clip { details: String },
+    Screenshot { details: String },
 }
 
 /// False if another Yank is already running.
@@ -55,28 +74,68 @@ pub fn error_box(text: &str) {
 
 /// Show a notification, if they're on. Safe from any thread.
 pub fn notify(text: String) {
-    if config::current().notifications {
-        post_text(text);
-    }
+    post(Note::Info(text));
 }
 
 /// Show a notification even if they're off (errors). Safe from any thread.
 pub fn alert(text: String) {
-    post_text(text);
+    post(Note::Error(text));
 }
 
-fn post_text(text: String) {
+/// Hand a note to the UI thread. Safe from any thread.
+pub fn post(note: Note) {
     let raw = MAIN_HWND.load(Ordering::SeqCst);
     if raw == 0 {
-        PENDING.lock().unwrap_or_else(|e| e.into_inner()).push(text);
+        PENDING.lock().unwrap_or_else(|e| e.into_inner()).push(note);
         return;
     }
     let hwnd = HWND(raw as *mut _);
-    let boxed = Box::into_raw(Box::new(text));
+    let boxed = Box::into_raw(Box::new(note));
     unsafe {
-        if PostMessageW(hwnd, WM_NOTIFY_TEXT, WPARAM(0), LPARAM(boxed as isize)).is_err() {
+        if PostMessageW(hwnd, WM_NOTE, WPARAM(0), LPARAM(boxed as isize)).is_err() {
             drop(Box::from_raw(boxed));
         }
+    }
+}
+
+/// On the UI thread: pick how (and whether) to show it.
+fn show_note(note: Note) {
+    let cfg = config::current();
+    let n = &cfg.notification;
+    // A no_overlay program is in front: nothing on screen at all.
+    let blocked = guard::foreground_blocked();
+    match note {
+        // (Failed saves beep on their own, blocked or not.)
+        Note::Error(text) => {
+            if !blocked {
+                toast::show(Kind::Full, &text);
+            }
+        }
+        Note::Info(text) => {
+            if !blocked && n.style != "off" {
+                toast::show(Kind::Full, &text);
+            }
+        }
+        Note::Clip { details } => saved(false, &details, "Clip saved"),
+        Note::Screenshot { details } => saved(true, &details, "Screenshot saved"),
+    }
+}
+
+/// A clip or screenshot was saved: show it the way [notification] style says.
+fn saved(screenshot: bool, details: &str, short: &str) {
+    let cfg = config::current();
+    let n = &cfg.notification;
+    if guard::foreground_blocked() || n.style == "off" {
+        if n.beep {
+            winapi::beep(true);
+        }
+        return;
+    }
+    match n.style.as_str() {
+        "full" => toast::show(Kind::Full, details),
+        // Minimal when the counter isn't on screen to flash.
+        "flash" if overlay::flash(screenshot) => {}
+        _ => toast::show(Kind::Minimal, short),
     }
 }
 
@@ -128,18 +187,21 @@ pub fn run() {
         tray::add(hwnd);
         register_hotkeys(hwnd);
         overlay::init(instance, hwnd);
+        CONFIG_MTIME.with(|m| m.set(config_mtime()));
+        set_reload_timer(hwnd);
 
         let cfg = config::current();
-        let mut hello = format!(
-            "Yank is recording\n{}: save the last {} s",
-            cfg.hotkey, cfg.buffer_seconds
-        );
-        if !cfg.screenshot_hotkey.trim().is_empty() {
-            hello += &format!("\n{}: screenshot", cfg.screenshot_hotkey.trim());
+        let h = &cfg.hotkeys;
+        let mut hello = "Yank is recording".to_string();
+        if !h.clip.trim().is_empty() {
+            hello += &format!("\n{}: save the last {} s", h.clip.trim(), cfg.recording.buffer_seconds);
+        }
+        if !h.screenshot.trim().is_empty() {
+            hello += &format!("\n{}: screenshot", h.screenshot.trim());
         }
         notify(hello);
-        for text in std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner())) {
-            post_text(text);
+        for note in std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner())) {
+            post(note);
         }
 
         let mut msg = MSG::default();
@@ -157,9 +219,10 @@ pub fn run() {
 /// (Re)register the hotkeys from the current config.
 fn register_hotkeys(hwnd: HWND) {
     let cfg = config::current();
-    register_one(hwnd, HOTKEY_SAVE, &cfg.hotkey, "Save from the tray menu");
-    register_optional(hwnd, HOTKEY_SCREENSHOT, &cfg.screenshot_hotkey, "Take one from the tray menu");
-    register_optional(hwnd, HOTKEY_FPS, &cfg.fps.hotkey, "Set enabled in [fps]");
+    let h = &cfg.hotkeys;
+    register_optional(hwnd, HOTKEY_SAVE, &h.clip, "Save from the tray menu");
+    register_optional(hwnd, HOTKEY_SCREENSHOT, &h.screenshot, "Take one from the tray menu");
+    register_optional(hwnd, HOTKEY_FPS, &h.fps, "Set enabled in [fps]");
 }
 
 /// "" = no hotkey.
@@ -197,12 +260,43 @@ fn register_one(hwnd: HWND, id: i32, text: &str, fallback: &str) {
     }
 }
 
+fn config_mtime() -> Option<SystemTime> {
+    std::fs::metadata(app::config_path()).and_then(|m| m.modified()).ok()
+}
+
+fn set_reload_timer(hwnd: HWND) {
+    unsafe {
+        if config::current().auto_reload {
+            SetTimer(hwnd, RELOAD_TIMER, RELOAD_CHECK_MS, None);
+        } else {
+            let _ = KillTimer(hwnd, RELOAD_TIMER);
+        }
+    }
+}
+
+/// Once a second with auto_reload: reload if yank.toml was saved since.
+/// A deleted file is left alone (Open config writes the defaults again).
+fn check_config_changed(hwnd: HWND) {
+    let Some(now) = config_mtime() else { return };
+    if CONFIG_MTIME.with(Cell::get) != Some(now) {
+        CONFIG_MTIME.with(|m| m.set(Some(now)));
+        info!("yank.toml changed, reloading");
+        reload(hwnd);
+    }
+}
+
 fn reload(hwnd: HWND) {
+    CONFIG_MTIME.with(|m| m.set(config_mtime()));
     match app::reload_config() {
-        Ok(()) => {
+        Ok((old, restarted)) => {
             register_hotkeys(hwnd);
-            overlay::reload();
-            notify("Config reloaded\nRecording restarted".into());
+            overlay::reload(&old);
+            set_reload_timer(hwnd);
+            notify(if restarted {
+                "Config reloaded\nRecording restarted".into()
+            } else {
+                "Config reloaded".into()
+            });
         }
         Err(e) => {
             error!("config not reloaded: {e}");
@@ -226,6 +320,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             overlay::tick();
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == RELOAD_TIMER => {
+            check_config_changed(hwnd);
+            LRESULT(0)
+        }
         WM_TRAY => {
             match (lparam.0 & 0xFFFF) as u32 {
                 WM_RBUTTONUP | WM_CONTEXTMENU => match tray::menu(hwnd) {
@@ -245,9 +343,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
-        WM_NOTIFY_TEXT => {
-            let text = Box::from_raw(lparam.0 as *mut String);
-            toast::show(&text);
+        WM_NOTE => {
+            let note = Box::from_raw(lparam.0 as *mut Note);
+            show_note(*note);
             LRESULT(0)
         }
         WM_DESTROY => {

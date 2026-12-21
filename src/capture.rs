@@ -36,12 +36,12 @@ fn strs(v: &[&str]) -> Vec<String> {
 
 /// The ffmpeg command line for the 24/7 capture.
 pub fn args(cfg: &Config, audio: Option<Format>) -> Vec<String> {
-    let enc = cfg.encoder.trim();
+    let enc = cfg.recording.encoder.trim();
     let gpu_encoder = enc.ends_with("_amf") || enc.ends_with("_nvenc");
     // NVENC takes ddagrab's D3D11 frames straight from the GPU. AMF fails on
     // them (SubmitInput error 18), so it gets them through RAM like software
     // encoders do.
-    let filter = match cfg.video_filter.trim() {
+    let filter = match cfg.recording.video_filter.trim() {
         "" if enc.ends_with("_nvenc") => None,
         "" => Some("hwdownload,format=bgra"),
         "none" => None,
@@ -51,7 +51,7 @@ pub fn args(cfg: &Config, audio: Option<Format>) -> Vec<String> {
     let mut a = strs(&["-hide_banner", "-nostdin", "-loglevel", "warning", "-f", "lavfi", "-i"]);
     a.push(format!(
         "ddagrab=output_idx={}:framerate={}:draw_mouse={}",
-        cfg.monitor, cfg.framerate, cfg.draw_mouse as u8
+        cfg.recording.monitor, cfg.recording.framerate, cfg.recording.draw_mouse as u8
     ));
 
     if let Some(f) = audio {
@@ -81,8 +81,8 @@ pub fn args(cfg: &Config, audio: Option<Format>) -> Vec<String> {
     }
 
     // One keyframe per second = clips can start on any second.
-    let gop = cfg.framerate.to_string();
-    a.extend(strs(&["-c:v", enc, "-b:v", &cfg.bitrate, "-g", &gop]));
+    let gop = cfg.recording.framerate.to_string();
+    a.extend(strs(&["-c:v", enc, "-b:v", &cfg.recording.bitrate, "-g", &gop]));
     if gpu_encoder {
         a.extend(strs(&["-rc", "cbr"]));
     } else if enc == "libx264" {
@@ -94,13 +94,13 @@ pub fn args(cfg: &Config, audio: Option<Format>) -> Vec<String> {
             "-c:a",
             "aac",
             "-b:a",
-            &cfg.audio_bitrate,
+            &cfg.audio.bitrate,
             "-ac",
             "2",
         ]));
     }
 
-    a.extend(cfg.extra_encoder_args.iter().cloned());
+    a.extend(cfg.recording.extra_encoder_args.iter().cloned());
 
     // Fixed PIDs so ts.rs knows which packets are video / PAT / PMT.
     a.extend(strs(&[
@@ -128,7 +128,7 @@ fn supervise(replay: &Replay) {
         let audio = audio_source(cfg);
         let args = args(cfg, audio.as_ref().map(|(f, _)| *f));
         if args != last_args {
-            info!("capture: {} {}", cfg.ffmpeg, args.join(" "));
+            info!("capture: {} {}", cfg.recording.ffmpeg, args.join(" "));
             last_args = args.clone();
         }
 
@@ -145,9 +145,9 @@ fn supervise(replay: &Replay) {
                 format!("ffmpeg stopped ({status}), see the log")
             }
             Err(e) => {
-                error!("could not run ffmpeg ({}): {e}", cfg.ffmpeg);
+                error!("could not run ffmpeg ({}): {e}", cfg.recording.ffmpeg);
                 if e.kind() == std::io::ErrorKind::NotFound {
-                    format!("ffmpeg not found ({}): set ffmpeg in yank.toml", cfg.ffmpeg)
+                    format!("ffmpeg not found ({}): set ffmpeg in yank.toml", cfg.recording.ffmpeg)
                 } else {
                     format!("can't run ffmpeg: {e}")
                 }
@@ -171,8 +171,8 @@ fn supervise(replay: &Replay) {
 }
 
 fn audio_source(cfg: &Config) -> Option<(Format, Source)> {
-    match cfg.audio.as_str() {
-        "apps" => Some((audio::APP_FORMAT, Source::Apps(cfg.audio_apps.clone()))),
+    match cfg.audio.mode.as_str() {
+        "apps" => Some((audio::APP_FORMAT, Source::Apps(cfg.audio.apps.clone()))),
         "system" => match audio::mix_format() {
             Ok(f) => {
                 info!("desktop audio: {f}");
@@ -196,7 +196,7 @@ fn run_once(
 ) -> std::io::Result<(ExitStatus, bool)> {
     // This run already uses the newest config.
     RESTART_REQUESTED.store(false, Ordering::SeqCst);
-    let mut child = Command::new(&cfg.ffmpeg)
+    let mut child = Command::new(&cfg.recording.ffmpeg)
         .args(args)
         .stdin(if audio.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())

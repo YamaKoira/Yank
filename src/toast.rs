@@ -1,6 +1,11 @@
-//! Notifications: white text on a see-through black box in a corner of
-//! the screen (notification_position). Fades in, stays a moment, fades
-//! out. Clicks go through it and it never takes focus.
+//! Notifications: a box in a corner of the screen ([notification]
+//! position). Fades in, stays a moment, fades out. Clicks go through it
+//! and it never takes focus.
+//!
+//! Two looks: "full" (the message with details, e.g. the file name) and
+//! "minimal" (one short line like the FPS counter). If the FPS counter is
+//! in the same corner, a minimal notification sits next to it and a full
+//! one under it (above it in bottom corners), so the counter never moves.
 //!
 //! The window only exists while it's on screen: a hidden click-through
 //! topmost window sitting around all the time looks like a cheat overlay
@@ -11,42 +16,35 @@ use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, DrawTextW, EndPaint, FillRect, GetDC, GetStockObject, InvalidateRect,
-    ReleaseDC, SelectObject, SetBkMode, SetTextColor, BLACK_BRUSH, DT_CALCRECT, DT_NOPREFIX,
-    DT_WORDBREAK, HBRUSH, HFONT, HGDIOBJ, PAINTSTRUCT, TRANSPARENT,
-};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, KillTimer, RegisterClassW,
-    SetLayeredWindowAttributes, SetTimer, SetWindowPos, SystemParametersInfoW, HMENU,
-    HWND_TOPMOST, LWA_ALPHA, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    DefWindowProcW, DestroyWindow, KillTimer, SetTimer, WM_TIMER,
 };
 
-use crate::config::{self, Corner};
+use crate::{config, guard, overlay, panel};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Full,
+    Minimal,
+}
 
 const FADE_IN: f32 = 0.15;
-const HOLD: f32 = 2.5;
 const FADE_OUT: f32 = 0.5;
-/// Max opacity of the whole box, text included (255 = solid).
-const MAX_ALPHA: f32 = 215.0;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 15;
-
-const PAD_X: i32 = 16;
-const PAD_Y: i32 = 10;
-const MARGIN: i32 = 16;
+/// Widest a full notification gets before its text wraps.
 const MAX_TEXT_WIDTH: i32 = 440;
-const FONT_PX: i32 = 18;
+/// Space between a notification and the FPS counter.
+const GAP: i32 = 6;
 
 struct Toast {
     instance: HINSTANCE,
-    font: HFONT,
     /// Only while a notification is on screen.
     hwnd: Option<HWND>,
-    text: Vec<u16>,
+    kind: Kind,
+    w: i32,
+    h: i32,
     shown_at: Instant,
 }
 
@@ -54,81 +52,67 @@ thread_local! {
     static TOAST: RefCell<Option<Toast>> = const { RefCell::new(None) };
 }
 
-/// Register the window class and make the font. No window yet.
+impl Kind {
+    fn hold(self) -> f32 {
+        match self {
+            Kind::Full => 2.5,
+            Kind::Minimal => 1.5,
+        }
+    }
+
+    fn margin(self) -> i32 {
+        match self {
+            Kind::Full => 16,
+            Kind::Minimal => overlay::MARGIN,
+        }
+    }
+
+    fn total(self) -> f32 {
+        FADE_IN + self.hold() + FADE_OUT
+    }
+}
+
+/// Register the window class. No window yet.
 pub fn init(instance: HINSTANCE) {
-    unsafe {
-        let class = WNDCLASSW {
-            lpfnWndProc: Some(toast_proc),
-            hInstance: instance,
-            lpszClassName: w!("YankToast"),
-            ..Default::default()
-        };
-        RegisterClassW(&class);
-
-        let font = CreateFontW(
-            -FONT_PX,
-            0,
-            0,
-            0,
-            400, // normal weight
-            0,
-            0,
-            0,
-            1, // DEFAULT_CHARSET
-            0,
-            0,
-            5, // CLEARTYPE_QUALITY
-            0,
-            w!("Segoe UI"),
-        );
-
-        TOAST.with(|t| {
-            *t.borrow_mut() = Some(Toast {
-                instance,
-                font,
-                hwnd: None,
-                text: Vec::new(),
-                shown_at: Instant::now(),
-            })
-        });
-    }
-}
-
-fn create_window(instance: HINSTANCE) -> Option<HWND> {
-    unsafe {
-        CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
-            w!("YankToast"),
-            w!("Yank"),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            HWND::default(),
-            HMENU::default(),
+    panel::register_class(instance, w!("YankToast"), Some(toast_proc));
+    TOAST.with(|t| {
+        *t.borrow_mut() = Some(Toast {
             instance,
-            None,
-        )
-        .map_err(|e| warn!("notification window failed: {e}"))
-        .ok()
-    }
+            hwnd: None,
+            kind: Kind::Full,
+            w: 0,
+            h: 0,
+            shown_at: Instant::now(),
+        })
+    });
 }
 
-pub fn show(text: &str) {
+pub fn show(kind: Kind, text: &str) {
+    let cfg = config::current();
+    let n = &cfg.notification;
+    let look = match kind {
+        Kind::Full => n.full_look(),
+        Kind::Minimal => n.minimal_look(),
+    };
+    let Ok(look) = look else { return };
+    let wrap = (kind == Kind::Full).then_some(MAX_TEXT_WIDTH);
+    let bmp = panel::render(text, &look, wrap, None);
+
     // Update state first; Win32 calls happen after the borrow ends,
     // because they can call back into toast_proc.
-    let Some((existing, instance, font, mut text)) = TOAST.with(|t| {
+    let Some((existing, instance)) = TOAST.with(|t| {
         let mut t = t.borrow_mut();
         let toast = t.as_mut()?;
-        toast.text = text.encode_utf16().collect();
         // A new message while one is showing: skip the fade-in.
         toast.shown_at = if toast.hwnd.is_some() {
             Instant::now() - Duration::from_secs_f32(FADE_IN)
         } else {
             Instant::now()
         };
-        Some((toast.hwnd, toast.instance, toast.font, toast.text.clone()))
+        toast.kind = kind;
+        toast.w = bmp.w;
+        toast.h = bmp.h;
+        Some((toast.hwnd, toast.instance))
     }) else {
         return;
     };
@@ -136,7 +120,7 @@ pub fn show(text: &str) {
     let hwnd = match existing {
         Some(h) => h,
         None => {
-            let Some(h) = create_window(instance) else { return };
+            let Some(h) = panel::create_window(instance, w!("YankToast")) else { return };
             TOAST.with(|t| {
                 if let Some(t) = t.borrow_mut().as_mut() {
                     t.hwnd = Some(h);
@@ -145,80 +129,75 @@ pub fn show(text: &str) {
             h
         }
     };
-
+    let Some((x, y)) = place(kind, bmp.w, bmp.h) else { return };
+    panel::present(hwnd, x, y, &bmp, current_alpha());
     unsafe {
-        // Measure the text.
-        let hdc = GetDC(hwnd);
-        let old = SelectObject(hdc, HGDIOBJ(font.0));
-        let mut rect = RECT {
-            left: 0,
-            top: 0,
-            right: MAX_TEXT_WIDTH,
-            bottom: 0,
-        };
-        DrawTextW(hdc, &mut text, &mut rect, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
-        SelectObject(hdc, old);
-        ReleaseDC(hwnd, hdc);
-
-        let width = rect.right + 2 * PAD_X;
-        let height = rect.bottom + 2 * PAD_Y;
-
-        // The screen minus the taskbar.
-        let mut work = RECT::default();
-        let _ = SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            Some(&mut work as *mut RECT as *mut _),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        );
-        let corner = config::current().corner().unwrap_or(Corner::BottomRight);
-        let left = work.left + MARGIN;
-        let right = work.right - width - MARGIN;
-        let top = work.top + MARGIN;
-        let bottom = work.bottom - height - MARGIN;
-        let (x, y) = match corner {
-            Corner::TopLeft => (left, top),
-            Corner::TopRight => (right, top),
-            Corner::BottomRight => (right, bottom),
-            Corner::BottomLeft => (left, bottom),
-        };
-
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), current_alpha(), LWA_ALPHA);
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            x,
-            y,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-        let _ = InvalidateRect(hwnd, None, true);
         SetTimer(hwnd, TIMER_ID, TIMER_MS, None);
     }
 }
 
-fn elapsed() -> f32 {
+/// Where a w x h notification goes right now: its corner of the work area
+/// of the monitor you're looking at, or next to the FPS counter if that's
+/// in the same corner.
+fn place(kind: Kind, w: i32, h: i32) -> Option<(i32, i32)> {
+    let corner = config::current().notification.corner();
+    let (fg, _) = guard::foreground();
+    let (monitor, _, work) = panel::monitor_of(fg)?;
+    if let Some(c) = panel::counter().filter(|c| c.corner == corner && c.monitor == monitor) {
+        let r = c.rect;
+        return Some(match kind {
+            // Beside it, away from the corner, lined up with its outer edge.
+            Kind::Minimal => (
+                if corner.left() { r.right + GAP } else { r.left - GAP - w },
+                if corner.top() { r.top } else { r.bottom - h },
+            ),
+            // Under it (above it in bottom corners), lined up with its side.
+            Kind::Full => (
+                if corner.left() { r.left } else { r.right - w },
+                if corner.top() { r.bottom + GAP } else { r.top - GAP - h },
+            ),
+        });
+    }
+    Some(panel::corner_pos(work, corner, kind.margin(), w, h))
+}
+
+/// (seconds since shown, kind, size)
+fn timing() -> (f32, Kind, i32, i32) {
     TOAST.with(|t| {
-        t.borrow()
-            .as_ref()
-            .map_or(f32::MAX, |t| t.shown_at.elapsed().as_secs_f32())
+        t.borrow().as_ref().map_or((f32::MAX, Kind::Full, 0, 0), |t| {
+            (t.shown_at.elapsed().as_secs_f32(), t.kind, t.w, t.h)
+        })
     })
 }
 
 /// Opacity for the current moment.
 fn current_alpha() -> u8 {
-    let t = elapsed();
+    let (t, kind, _, _) = timing();
+    let hold = kind.hold();
     let level = if t < FADE_IN {
         t / FADE_IN
-    } else if t < FADE_IN + HOLD {
+    } else if t < FADE_IN + hold {
         1.0
-    } else if t < FADE_IN + HOLD + FADE_OUT {
-        1.0 - (t - FADE_IN - HOLD) / FADE_OUT
+    } else if t < kind.total() {
+        1.0 - (t - FADE_IN - hold) / FADE_OUT
     } else {
         0.0
     };
-    (level.clamp(0.0, 1.0) * MAX_ALPHA) as u8
+    (level.clamp(0.0, 1.0) * 255.0) as u8
+}
+
+fn close(hwnd: HWND) {
+    unsafe {
+        let _ = KillTimer(hwnd, TIMER_ID);
+    }
+    TOAST.with(|t| {
+        if let Some(t) = t.borrow_mut().as_mut() {
+            t.hwnd = None;
+        }
+    });
+    unsafe {
+        let _ = DestroyWindow(hwnd);
+    }
 }
 
 unsafe extern "system" fn toast_proc(
@@ -228,42 +207,16 @@ unsafe extern "system" fn toast_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_TIMER => {
-            if elapsed() >= FADE_IN + HOLD + FADE_OUT {
-                // Done: the window goes away completely.
-                let _ = KillTimer(hwnd, TIMER_ID);
-                TOAST.with(|t| {
-                    if let Some(t) = t.borrow_mut().as_mut() {
-                        t.hwnd = None;
-                    }
-                });
-                let _ = DestroyWindow(hwnd);
-            } else {
-                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), current_alpha(), LWA_ALPHA);
+        WM_TIMER if wparam.0 == TIMER_ID => {
+            let (t, kind, w, h) = timing();
+            // Done, or a no_overlay game came to the front: the window goes
+            // away completely.
+            if t >= kind.total() || guard::foreground_blocked() {
+                close(hwnd);
+            } else if let Some((x, y)) = place(kind, w, h) {
+                // Re-placed every frame: the counter may have appeared.
+                panel::update(hwnd, x, y, current_alpha());
             }
-            LRESULT(0)
-        }
-        WM_PAINT => {
-            let state = TOAST.with(|t| t.borrow().as_ref().map(|t| (t.font, t.text.clone())));
-            let mut ps = PAINTSTRUCT::default();
-            let hdc = BeginPaint(hwnd, &mut ps);
-            let mut rect = RECT::default();
-            let _ = GetClientRect(hwnd, &mut rect);
-            FillRect(hdc, &rect, HBRUSH(GetStockObject(BLACK_BRUSH).0));
-            if let Some((font, mut text)) = state {
-                let old = SelectObject(hdc, HGDIOBJ(font.0));
-                SetBkMode(hdc, TRANSPARENT);
-                SetTextColor(hdc, COLORREF(0x00FF_FFFF));
-                let mut inner = RECT {
-                    left: rect.left + PAD_X,
-                    top: rect.top + PAD_Y,
-                    right: rect.right - PAD_X,
-                    bottom: rect.bottom - PAD_Y,
-                };
-                DrawTextW(hdc, &mut text, &mut inner, DT_WORDBREAK | DT_NOPREFIX);
-                SelectObject(hdc, old);
-            }
-            let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),

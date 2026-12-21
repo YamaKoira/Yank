@@ -12,7 +12,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::buffer::Replay;
-use crate::{audio, autostart, capture, config, save, screenshot, ui, winapi};
+use crate::{audio, autostart, capture, config, guard, save, screenshot, ui, winapi};
 
 pub struct App {
     pub exe_dir: PathBuf,
@@ -62,11 +62,9 @@ pub fn save_clip() {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let extra = if saved.video_only { ", video only" } else { "" };
-                if cfg.notifications {
-                    ui::notify(format!("Clip saved ({:.0} s{extra})\n{name}", saved.seconds));
-                } else {
-                    winapi::beep(true);
-                }
+                ui::post(ui::Note::Clip {
+                    details: format!("Clip saved ({:.0} s{extra})\n{name}", saved.seconds),
+                });
             }
             Err(e) => {
                 error!("save failed: {e}");
@@ -87,12 +85,12 @@ pub fn take_screenshot() {
     thread::spawn(move || {
         audio::com_init(); // WIC is COM
         let cfg = config::current();
-        let result = screenshot::capture(cfg.monitor).and_then(|img| {
+        let result = screenshot::capture(cfg.recording.monitor).and_then(|img| {
             let dir = cfg.screenshot_dir();
             std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-            let path = save::unique_path(&dir, &cfg.screenshot_format);
-            screenshot::encode(&img, &path, cfg.screenshot_format == "jpg")?;
+            let path = save::unique_path(&dir, &cfg.screenshots.format);
+            screenshot::encode(&img, &path, cfg.screenshots.format == "jpg")?;
             Ok((path, img.width, img.height))
         });
         match result {
@@ -102,11 +100,7 @@ pub fn take_screenshot() {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                if cfg.notifications {
-                    ui::notify(format!("Screenshot saved\n{name}"));
-                } else {
-                    winapi::beep(true);
-                }
+                ui::post(ui::Note::Screenshot { details: format!("Screenshot saved\n{name}") });
             }
             Err(e) => {
                 error!("screenshot failed: {e}");
@@ -172,18 +166,27 @@ fn open(path: &std::path::Path) -> bool {
     result.0 as isize > 32
 }
 
-/// Re-read yank.toml and apply it. Recording restarts (buffer cleared).
-pub fn reload_config() -> Result<(), String> {
+/// Re-read yank.toml and apply it. Recording only restarts (buffer
+/// cleared) if [recording] or [audio] changed. Returns the old config and
+/// whether it restarted.
+pub fn reload_config() -> Result<(Arc<config::Config>, bool), String> {
     // load() validates everything, hotkeys included.
     let cfg = Arc::new(config::load(&config_path())?);
+    let old = config::current();
     get()
         .replay
-        .set_keep(Duration::from_secs(cfg.buffer_seconds as u64));
-    autostart::apply(cfg.start_with_windows);
+        .set_keep(Duration::from_secs(cfg.recording.buffer_seconds as u64));
+    if cfg.start_with_windows != old.start_with_windows {
+        autostart::apply(cfg.start_with_windows);
+    }
+    let restart = cfg.needs_restart(&old);
     config::set_current(cfg);
-    capture::request_restart();
-    info!("config reloaded");
-    Ok(())
+    guard::reset();
+    if restart {
+        capture::request_restart();
+    }
+    info!("config reloaded{}", if restart { ", recording restarted" } else { "" });
+    Ok((old, restart))
 }
 
 fn shorten(s: &str, max: usize) -> String {

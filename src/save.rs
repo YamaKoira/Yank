@@ -27,7 +27,7 @@ pub fn save(cfg: &Config, replay: &Replay) -> Result<Saved, String> {
 
     let dir = cfg.output_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-    let out = unique_path(&dir, cfg.clip_format.as_str());
+    let out = unique_path(&dir, cfg.clips.format.as_str());
 
     let (video_packets, audio_packets) = snap.packet_counts();
     info!(
@@ -76,14 +76,14 @@ fn remux(
     out: &Path,
     map: &[&str],
 ) -> Result<Result<(), String>, String> {
-    let mut cmd = Command::new(&cfg.ffmpeg);
+    let mut cmd = Command::new(&cfg.recording.ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
         // Probe deep enough to find the audio even if it starts late.
         .args(["-analyzeduration", "30000000", "-probesize", "200000000"])
         .args(["-f", "mpegts", "-i", "pipe:0"])
         .args(map)
         .args(["-c", "copy", "-avoid_negative_ts", "make_zero"]);
-    if matches!(cfg.clip_format.as_str(), "mp4" | "mov") {
+    if matches!(cfg.clips.format.as_str(), "mp4" | "mov") {
         // Index at the front: the clip starts playing/uploading instantly.
         cmd.args(["-movflags", "+faststart"]);
     }
