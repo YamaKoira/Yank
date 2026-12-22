@@ -1,6 +1,8 @@
 # Yank
 
-Yank a clip from the past. A lightweight replay recorder and screenshot tool for Windows, for what you'd otherwise keep AMD ReLive and ShareX around for.
+Yank a clip from the past. A lightweight replay recorder and screenshot tool for Windows.
+
+I made it because AMD ReLive kept letting me down, and because ShareX, great as it is, does far more than I need. If you want uploads, workflows and every capture mode there is, use ShareX. Yank just does the few things I use every day.
 
 - **Replay:** keeps the last couple of minutes of your screen in RAM. Press a key and it's a clip. Records all the time, or only while a program from your list runs.
 - **Screenshots:** the whole monitor, or a region you can draw on first. Saved, copied to the clipboard and shown small in a corner, ready to drag into a chat.
