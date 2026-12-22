@@ -1,6 +1,6 @@
 [package]
 name = "yank"
-version = "0.6.4"
+version = "0.6.5"
 edition = "2021"
 description = "Yank a clip from the past: always-on replay recorder for Windows"
 license = "MIT"
@@ -34,6 +34,10 @@ windows = { version = "0.58", features = [
 ] }
 # The #[implement] macro (audio_apps.rs) refers to windows_core directly.
 windows-core = "0.58"
+
+[build-dependencies]
+# Puts the icon into yank.exe (build.rs), nothing at runtime.
+winresource = "0.1"
 
 [profile.release]
 opt-level = 3

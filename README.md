@@ -40,11 +40,12 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 
 | File | What's in it |
 |---|---|
+| `build.rs` | puts the violet lens icon and version details into yank.exe |
 | `main.rs` | startup, wires everything together |
 | `app.rs` | shared state and the actions (save, open folder/log, reload) |
 | `ui.rs` | hidden main window: hotkeys, message loop, which notification to show, auto-reload |
 | `tray.rs` | tray icon and menu |
-| `icon.rs` | loads the tray icons (`assets/*.ico`, built into the exe) |
+| `icon.rs` | loads the tray icons (`assets/*.ico`, built into the exe; `assets/draw_icons.py` draws them) |
 | `panel.rs` | drawing shared by the counter and notifications: text on a rounded box, per-pixel transparency, where the counter is |
 | `toast.rs` | the fading notification (full / minimal), placed next to the counter |
 | `overlay.rs` | the FPS counter window: which program is in front, the text, the flash |
