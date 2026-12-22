@@ -127,6 +127,13 @@ clipboard = true
 # Region screenshots: the strip at the top that shows the drawing tools and
 # keys (it's never in the picture).
 region_help = true
+# After a screenshot, show it small in the notification corner (instead of
+# the "Screenshot saved" text). Click it to open the picture, right-click to
+# close it. It stays while the mouse is on it.
+preview = true
+# Longest side in pixels, and how long it stays.
+preview_size = 320
+preview_seconds = 4
 
 
 # ---------------------------------------------------------------------------
@@ -137,6 +144,7 @@ region_help = true
 #   "flash"   = no notification: the FPS counter flashes a colour
 #               (minimal is used when the counter isn't on screen)
 #   "off"     = nothing
+# (Screenshots show a preview instead: preview in [screenshots].)
 # When the FPS counter is in the same corner, notifications go next to it
 # (minimal) or under it (full, above it in bottom corners) and never move it.
 [notification]
@@ -303,6 +311,9 @@ pub struct Screenshots {
     pub format: String,
     pub clipboard: bool,
     pub region_help: bool,
+    pub preview: bool,
+    pub preview_size: u32,
+    pub preview_seconds: f32,
     #[serde(flatten)]
     pub unknown: Unknown,
 }
@@ -477,6 +488,9 @@ impl Default for Screenshots {
             format: "png".into(),
             clipboard: true,
             region_help: true,
+            preview: true,
+            preview_size: 320,
+            preview_seconds: 4.0,
             unknown: Unknown::new(),
         }
     }
@@ -948,6 +962,13 @@ impl Config {
                 "[screenshots] format \"{}\" isn't supported: use \"png\" or \"jpg\"",
                 self.screenshots.format
             ));
+        }
+
+        if !(100..=1000).contains(&self.screenshots.preview_size) {
+            return Err("[screenshots] preview_size must be between 100 and 1000".into());
+        }
+        if !(1.0..=60.0).contains(&self.screenshots.preview_seconds) {
+            return Err("[screenshots] preview_seconds must be between 1 and 60".into());
         }
 
         let n = &self.notification;

@@ -29,6 +29,7 @@ mod hotkey;
 mod icon;
 mod overlay;
 mod panel;
+mod preview;
 mod procs;
 mod region;
 mod save;

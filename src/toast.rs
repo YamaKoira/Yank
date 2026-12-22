@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, KillTimer, SetTimer, WM_TIMER,
 };
 
-use crate::{config, guard, overlay, panel};
+use crate::{config, guard, overlay, panel, preview};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -29,8 +29,8 @@ pub enum Kind {
     Minimal,
 }
 
-const FADE_IN: f32 = 0.15;
-const FADE_OUT: f32 = 0.5;
+pub const FADE_IN: f32 = 0.15;
+pub const FADE_OUT: f32 = 0.5;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 15;
 /// Widest a full notification gets before its text wraps.
@@ -88,6 +88,7 @@ pub fn init(instance: HINSTANCE) {
 }
 
 pub fn show(kind: Kind, text: &str) {
+    preview::close(); // it uses the same corner
     let cfg = config::current();
     let n = &cfg.notification;
     let look = match kind {
@@ -120,7 +121,7 @@ pub fn show(kind: Kind, text: &str) {
     let hwnd = match existing {
         Some(h) => h,
         None => {
-            let Some(h) = panel::create_window(instance, w!("YankToast")) else { return };
+            let Some(h) = panel::create_window(instance, w!("YankToast"), false) else { return };
             TOAST.with(|t| {
                 if let Some(t) = t.borrow_mut().as_mut() {
                     t.hwnd = Some(h);
@@ -139,7 +140,7 @@ pub fn show(kind: Kind, text: &str) {
 /// Where a w x h notification goes right now: its corner of the work area
 /// of the monitor you're looking at, or next to the FPS counter if that's
 /// in the same corner.
-fn place(kind: Kind, w: i32, h: i32) -> Option<(i32, i32)> {
+pub fn place(kind: Kind, w: i32, h: i32) -> Option<(i32, i32)> {
     let corner = config::current().notification.corner();
     let (fg, _) = guard::foreground();
     let (monitor, _, work) = panel::monitor_of(fg)?;
@@ -184,6 +185,13 @@ fn current_alpha() -> u8 {
         0.0
     };
     (level.clamp(0.0, 1.0) * 255.0) as u8
+}
+
+/// Take a notification off the screen now, if there is one.
+pub fn dismiss() {
+    if let Some(hwnd) = TOAST.with(|t| t.borrow().as_ref().and_then(|t| t.hwnd)) {
+        close(hwnd);
+    }
 }
 
 fn close(hwnd: HWND) {

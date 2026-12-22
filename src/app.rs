@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::buffer::Replay;
 use crate::{
-    audio, autostart, capture, clipboard, config, guard, region, save, screenshot, ui, winapi,
+    audio, autostart, capture, clipboard, config, guard, preview, region, save, screenshot, ui, winapi,
 };
 
 pub struct App {
@@ -92,12 +92,19 @@ pub fn save_clip() {
     });
 }
 
+/// Until the last screenshot's preview is really off the screen, so it isn't in the next one.
+const PREVIEW_GONE: Duration = Duration::from_millis(60);
+
 /// Hotkey / tray: screenshot of the recorded monitor (on its own thread).
 pub fn take_screenshot() {
     if get().shooting.swap(true, Ordering::SeqCst) {
         return;
     }
-    thread::spawn(|| {
+    let preview_gone = preview::close();
+    thread::spawn(move || {
+        if preview_gone {
+            thread::sleep(PREVIEW_GONE);
+        }
         let image = screenshot::capture(config::current().recording.monitor);
         finish_screenshot(image);
         get().shooting.store(false, Ordering::SeqCst);
@@ -120,7 +127,11 @@ pub fn take_region(from_menu: bool) {
     if SELECTING.swap(true, Ordering::SeqCst) {
         return;
     }
+    let preview_gone = preview::close();
     thread::spawn(move || {
+        if preview_gone {
+            thread::sleep(PREVIEW_GONE);
+        }
         if from_menu {
             // The menu fades out; without this it's still in the picture.
             thread::sleep(Duration::from_millis(300));
@@ -150,10 +161,12 @@ fn finish_screenshot(image: Result<screenshot::Image, String>) {
         screenshot::encode(&img, &path, cfg.screenshots.format == "jpg").inspect_err(|_| {
             let _ = std::fs::remove_file(&path);
         })?;
-        Ok((path, img.width, img.height))
+        let s = &cfg.screenshots;
+        let thumb = s.preview.then(|| preview::thumbnail(&img, s.preview_size));
+        Ok((path, img.width, img.height, thumb))
     });
     match result {
-        Ok((path, w, h)) => {
+        Ok((path, w, h, thumb)) => {
             info!("screenshot {w}x{h} saved to {}", path.display());
             let name = path
                 .file_name()
@@ -163,7 +176,10 @@ fn finish_screenshot(image: Result<screenshot::Image, String>) {
                 warn!("screenshot not copied to the clipboard: {e}");
                 ui::alert(format!("Screenshot saved, but not copied\n{name}"));
             } else {
-                ui::post(ui::Note::Screenshot { details: format!("Screenshot saved\n{name}") });
+                ui::post(ui::Note::Screenshot {
+                    details: format!("Screenshot saved\n{name}"),
+                    preview: thumb.map(|thumb| preview::Preview { thumb, path }),
+                });
             }
         }
         Err(e) => {
@@ -171,6 +187,13 @@ fn finish_screenshot(image: Result<screenshot::Image, String>) {
             winapi::beep(false);
             ui::alert(format!("Screenshot failed\n{}", shorten(&e, 200)));
         }
+    }
+}
+
+/// The preview was clicked: open the picture in its default program.
+pub fn open_screenshot(path: &std::path::Path) {
+    if !open(path) {
+        ui::alert("Can't open the screenshot\nIs there a default program for pictures?".into());
     }
 }
 

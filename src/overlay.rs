@@ -298,7 +298,7 @@ fn draw() {
     let hwnd = match existing {
         Some(h) => h,
         None => {
-            let Some(h) = panel::create_window(instance, w!("YankFps")) else { return };
+            let Some(h) = panel::create_window(instance, w!("YankFps"), false) else { return };
             with(|s| s.hwnd = Some(h));
             h
         }

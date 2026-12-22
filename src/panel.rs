@@ -42,7 +42,7 @@ pub struct FlashNow {
 pub struct Bitmap {
     pub w: i32,
     pub h: i32,
-    px: Vec<u32>,
+    pub px: Vec<u32>,
 }
 
 /// Where the FPS counter is on screen right now.
@@ -78,11 +78,16 @@ pub fn register_class(instance: HINSTANCE, name: PCWSTR, proc: WNDPROC) {
     }
 }
 
-/// A click-through, never-focused, topmost layered window (not shown yet).
-pub fn create_window(instance: HINSTANCE, class: PCWSTR) -> Option<HWND> {
+/// A never-focused, topmost layered window (not shown yet). Clicks go
+/// through it unless it's `clickable`.
+pub fn create_window(instance: HINSTANCE, class: PCWSTR, clickable: bool) -> Option<HWND> {
+    let mut style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    if !clickable {
+        style |= WS_EX_TRANSPARENT;
+    }
     unsafe {
         CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+            style,
             class,
             class,
             WS_POPUP,

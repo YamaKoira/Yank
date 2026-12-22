@@ -20,8 +20,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
+use crate::preview::Preview;
 use crate::toast::Kind;
-use crate::{app, config, guard, hotkey, overlay, toast, tray, winapi};
+use crate::{app, config, guard, hotkey, overlay, preview, toast, tray, winapi};
 
 /// Tray icon callback.
 pub const WM_TRAY: u32 = WM_APP + 1;
@@ -65,7 +66,8 @@ pub enum Note {
     Error(String),
     /// A saved clip: `details` is the full text, the rest picks the look.
     Clip { details: String },
-    Screenshot { details: String },
+    /// With `preview`, the picture is shown instead of a text.
+    Screenshot { details: String, preview: Option<Preview> },
 }
 
 /// False if another Yank is already running.
@@ -173,7 +175,13 @@ fn show_note(note: Note) {
             "Clip saved, not recording!",
         ),
         Note::Clip { details } => saved(false, &details, "Clip saved"),
-        Note::Screenshot { details } => saved(true, &details, "Screenshot saved"),
+        Note::Screenshot { preview: Some(p), .. } if !blocked => {
+            if n.style == "flash" {
+                overlay::flash(true);
+            }
+            preview::show(p);
+        }
+        Note::Screenshot { details, .. } => saved(true, &details, "Screenshot saved"),
     }
 }
 
@@ -243,6 +251,7 @@ pub fn run() {
         let _ = ChangeWindowMessageFilterEx(hwnd, taskbar_created, MSGFLT_ALLOW, None);
 
         toast::init(instance);
+        preview::init(instance);
         add_tray_icon(hwnd);
         register_hotkeys(hwnd);
         overlay::init(instance, hwnd);
