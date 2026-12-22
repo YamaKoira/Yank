@@ -1,6 +1,6 @@
 //! The small picture that pops up in the notification corner after a
-//! screenshot. Click it to open the file, right-click to close it; it
-//! stays while the mouse is on it.
+//! screenshot. Click it to open the file, drag it into another program
+//! (dragout.rs), right-click to close it; it stays while the mouse is on it.
 //!
 //! Like the notifications it never takes focus, and its window only exists
 //! while it's on screen.
@@ -11,16 +11,18 @@ use std::time::Instant;
 
 use windows::core::w;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, KillTimer, LoadCursorW, SetCursor,
-    SetTimer, IDC_HAND, MA_NOACTIVATE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_RBUTTONUP, WM_SETCURSOR,
+    DefWindowProcW, DestroyWindow, GetCursorPos, GetSystemMetrics, GetWindowRect, KillTimer,
+    LoadCursorW, SetCursor, SetTimer, IDC_HAND, MA_NOACTIVATE, SM_CXDRAG, SM_CYDRAG,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR,
     WM_TIMER,
 };
 
 use crate::panel::Bitmap;
 use crate::screenshot::Image;
 use crate::toast::{self, FADE_IN, FADE_OUT};
-use crate::{app, config, guard, panel};
+use crate::{app, config, dragout, guard, panel};
 
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 15;
@@ -46,6 +48,9 @@ struct Shown {
     /// Where the mouse was when it appeared; None once it has moved. A mouse
     /// that just happens to be there (a region drag ended there) isn't hovering.
     mouse_was: Option<POINT>,
+    /// Where the left button went down, until it's let go or becomes a drag.
+    pressed: Option<POINT>,
+    dragging: bool,
 }
 
 thread_local! {
@@ -77,6 +82,8 @@ pub fn show(preview: Preview) {
             since: Instant::now(),
             seconds,
             mouse_was: Some(mouse()),
+            pressed: None,
+            dragging: false,
         })
     });
     panel::present(hwnd, x, y, &thumb, 0);
@@ -129,7 +136,7 @@ unsafe fn tick(hwnd: HWND) {
         if s.mouse_was.is_some_and(|was| was != p) {
             s.mouse_was = None;
         }
-        if on_it && s.mouse_was.is_none() && t > FADE_IN {
+        if s.dragging || on_it && s.mouse_was.is_none() && t > FADE_IN {
             // Fully visible, and the wait starts over once the mouse leaves.
             s.since = Instant::now() - std::time::Duration::from_secs_f32(FADE_IN);
             return Some((1.0, s.w, s.h));
@@ -149,6 +156,41 @@ unsafe fn tick(hwnd: HWND) {
     }
 }
 
+/// The mouse moved with the button down: far enough to be a drag?
+unsafe fn moved(hwnd: HWND) {
+    let p = mouse();
+    let path = SHOWN.with(|s| {
+        let mut s = s.borrow_mut();
+        let s = s.as_mut()?;
+        let from = s.pressed?;
+        let far = (p.x - from.x).abs() > GetSystemMetrics(SM_CXDRAG)
+            || (p.y - from.y).abs() > GetSystemMetrics(SM_CYDRAG);
+        if !far {
+            return None;
+        }
+        s.pressed = None;
+        s.dragging = true;
+        Some(s.path.clone())
+    });
+    let Some(path) = path else { return };
+    let _ = ReleaseCapture();
+
+    let taken = dragout::drag(hwnd, &path).unwrap_or_else(|e| {
+        warn!("can't drag the screenshot: {e}");
+        false
+    });
+    // A new screenshot may have replaced this preview during the drag.
+    let still_here = SHOWN.with(|s| {
+        s.borrow_mut().as_mut().filter(|s| s.hwnd == hwnd).map(|s| s.dragging = false).is_some()
+    });
+    if taken {
+        info!("screenshot dragged out: {}", path.display());
+        if still_here {
+            close();
+        }
+    }
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER if wparam.0 == TIMER_ID => tick(hwnd),
@@ -157,10 +199,25 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             SetCursor(LoadCursorW(None, IDC_HAND).unwrap_or_default());
             return LRESULT(1);
         }
+        WM_LBUTTONDOWN => {
+            let p = mouse();
+            SHOWN.with(|s| {
+                if let Some(s) = s.borrow_mut().as_mut() {
+                    s.pressed = Some(p);
+                }
+            });
+            SetCapture(hwnd);
+        }
+        WM_MOUSEMOVE => moved(hwnd),
         WM_LBUTTONUP => {
-            let path = SHOWN.with(|s| s.borrow().as_ref().map(|s| s.path.clone()));
-            close();
+            let _ = ReleaseCapture();
+            let path = SHOWN.with(|s| {
+                let mut s = s.borrow_mut();
+                let s = s.as_mut()?;
+                s.pressed.take().map(|_| s.path.clone())
+            });
             if let Some(path) = path {
+                close();
                 app::open_screenshot(&path);
             }
         }

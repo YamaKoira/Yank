@@ -23,6 +23,7 @@ mod buffer;
 mod capture;
 mod clipboard;
 mod config;
+mod dragout;
 mod fps;
 mod guard;
 mod hotkey;

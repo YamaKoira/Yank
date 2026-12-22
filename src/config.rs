@@ -128,8 +128,9 @@ clipboard = true
 # keys (it's never in the picture).
 region_help = true
 # After a screenshot, show it small in the notification corner (instead of
-# the "Screenshot saved" text). Click it to open the picture, right-click to
-# close it. It stays while the mouse is on it.
+# the "Screenshot saved" text). Click it to open the picture, drag it into
+# another program or folder, right-click to close it. It stays while the
+# mouse is on it.
 preview = true
 # Longest side in pixels, and how long it stays.
 preview_size = 320
