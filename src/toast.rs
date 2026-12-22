@@ -1,5 +1,5 @@
 //! Notifications: a box in a corner of the screen ([notification]
-//! position). Fades in, stays a moment, fades out. Clicks go through it
+//! position, clip_position...). Fades in, stays a moment, fades out. Clicks go through it
 //! and it never takes focus.
 //!
 //! Two looks: "full" (the message with details, e.g. the file name) and
@@ -21,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, KillTimer, SetTimer, WM_TIMER,
 };
 
+use crate::config::{Corner, Slot};
 use crate::{config, guard, overlay, panel, preview};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,6 +44,7 @@ struct Toast {
     /// Only while a notification is on screen.
     hwnd: Option<HWND>,
     kind: Kind,
+    corner: Corner,
     w: i32,
     h: i32,
     shown_at: Instant,
@@ -80,6 +82,7 @@ pub fn init(instance: HINSTANCE) {
             instance,
             hwnd: None,
             kind: Kind::Full,
+            corner: Corner::BottomRight,
             w: 0,
             h: 0,
             shown_at: Instant::now(),
@@ -87,10 +90,13 @@ pub fn init(instance: HINSTANCE) {
     });
 }
 
-pub fn show(kind: Kind, text: &str) {
-    preview::close(); // it uses the same corner
+pub fn show(kind: Kind, slot: Slot, text: &str) {
     let cfg = config::current();
     let n = &cfg.notification;
+    let corner = n.corner(slot);
+    if corner == n.corner(Slot::Preview) {
+        preview::close();
+    }
     let look = match kind {
         Kind::Full => n.full_look(),
         Kind::Minimal => n.minimal_look(),
@@ -105,12 +111,13 @@ pub fn show(kind: Kind, text: &str) {
         let mut t = t.borrow_mut();
         let toast = t.as_mut()?;
         // A new message while one is showing: skip the fade-in.
-        toast.shown_at = if toast.hwnd.is_some() {
+        toast.shown_at = if toast.hwnd.is_some() && toast.corner == corner {
             Instant::now() - Duration::from_secs_f32(FADE_IN)
         } else {
             Instant::now()
         };
         toast.kind = kind;
+        toast.corner = corner;
         toast.w = bmp.w;
         toast.h = bmp.h;
         Some((toast.hwnd, toast.instance))
@@ -130,18 +137,17 @@ pub fn show(kind: Kind, text: &str) {
             h
         }
     };
-    let Some((x, y)) = place(kind, bmp.w, bmp.h) else { return };
+    let Some((x, y)) = place(corner, kind, bmp.w, bmp.h) else { return };
     panel::present(hwnd, x, y, &bmp, current_alpha());
     unsafe {
         SetTimer(hwnd, TIMER_ID, TIMER_MS, None);
     }
 }
 
-/// Where a w x h notification goes right now: its corner of the work area
+/// Where a w x h notification goes right now: that corner of the work area
 /// of the monitor you're looking at, or next to the FPS counter if that's
 /// in the same corner.
-pub fn place(kind: Kind, w: i32, h: i32) -> Option<(i32, i32)> {
-    let corner = config::current().notification.corner();
+pub fn place(corner: Corner, kind: Kind, w: i32, h: i32) -> Option<(i32, i32)> {
     let (fg, _) = guard::foreground();
     let (monitor, _, work) = panel::monitor_of(fg)?;
     if let Some(c) = panel::counter().filter(|c| c.corner == corner && c.monitor == monitor) {
@@ -162,18 +168,18 @@ pub fn place(kind: Kind, w: i32, h: i32) -> Option<(i32, i32)> {
     Some(panel::corner_pos(work, corner, kind.margin(), w, h))
 }
 
-/// (seconds since shown, kind, size)
-fn timing() -> (f32, Kind, i32, i32) {
+/// (seconds since shown, corner, kind, size)
+fn timing() -> (f32, Corner, Kind, i32, i32) {
     TOAST.with(|t| {
-        t.borrow().as_ref().map_or((f32::MAX, Kind::Full, 0, 0), |t| {
-            (t.shown_at.elapsed().as_secs_f32(), t.kind, t.w, t.h)
+        t.borrow().as_ref().map_or((f32::MAX, Corner::BottomRight, Kind::Full, 0, 0), |t| {
+            (t.shown_at.elapsed().as_secs_f32(), t.corner, t.kind, t.w, t.h)
         })
     })
 }
 
 /// Opacity for the current moment.
 fn current_alpha() -> u8 {
-    let (t, kind, _, _) = timing();
+    let (t, _, kind, _, _) = timing();
     let hold = kind.hold();
     let level = if t < FADE_IN {
         t / FADE_IN
@@ -187,9 +193,13 @@ fn current_alpha() -> u8 {
     (level.clamp(0.0, 1.0) * 255.0) as u8
 }
 
-/// Take a notification off the screen now, if there is one.
-pub fn dismiss() {
-    if let Some(hwnd) = TOAST.with(|t| t.borrow().as_ref().and_then(|t| t.hwnd)) {
+/// Something else needs this corner: take a notification there off the
+/// screen now.
+pub fn dismiss(corner: Corner) {
+    let there = TOAST.with(|t| {
+        t.borrow().as_ref().filter(|t| t.corner == corner).and_then(|t| t.hwnd)
+    });
+    if let Some(hwnd) = there {
         close(hwnd);
     }
 }
@@ -216,12 +226,12 @@ unsafe extern "system" fn toast_proc(
 ) -> LRESULT {
     match msg {
         WM_TIMER if wparam.0 == TIMER_ID => {
-            let (t, kind, w, h) = timing();
+            let (t, corner, kind, w, h) = timing();
             // Done, or a no_overlay game came to the front: the window goes
             // away completely.
             if t >= kind.total() || guard::foreground_blocked() {
                 close(hwnd);
-            } else if let Some((x, y)) = place(kind, w, h) {
+            } else if let Some((x, y)) = place(corner, kind, w, h) {
                 // Re-placed every frame: the counter may have appeared.
                 panel::update(hwnd, x, y, current_alpha());
             }

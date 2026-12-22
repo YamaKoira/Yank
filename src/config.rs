@@ -127,10 +127,10 @@ clipboard = true
 # Region screenshots: the strip at the top that shows the drawing tools and
 # keys (it's never in the picture).
 region_help = true
-# After a screenshot, show it small in the notification corner (instead of
-# the "Screenshot saved" text). Click it to open the picture, drag it into
-# another program or folder, right-click to close it. It stays while the
-# mouse is on it.
+# After a screenshot, show it small in a corner instead of the "Screenshot
+# saved" text (preview_position in [notification] picks the corner). Click it
+# to open the picture, drag it into another program or folder, right-click
+# to close it. It stays while the mouse is on it.
 preview = true
 # Longest side in pixels, and how long it stays.
 preview_size = 320
@@ -151,6 +151,12 @@ preview_seconds = 4
 [notification]
 style = "full"
 position = "bottom right"
+# Different corners for some of them ("" = the same as position).
+clip_position = ""
+# The "Screenshot saved" text (only with preview = false in [screenshots]).
+screenshot_position = ""
+# The small picture after a screenshot.
+preview_position = ""
 # Short sound when a clip or screenshot is saved but nothing can be shown
 # (style = "off", or a no_overlay program is in front).
 beep = false
@@ -325,6 +331,12 @@ pub struct Notification {
     pub style: String,
     #[serde(deserialize_with = "string_or_number")]
     pub position: String,
+    #[serde(deserialize_with = "string_or_number")]
+    pub clip_position: String,
+    #[serde(deserialize_with = "string_or_number")]
+    pub screenshot_position: String,
+    #[serde(deserialize_with = "string_or_number")]
+    pub preview_position: String,
     pub beep: bool,
     pub size: u32,
     pub color: String,
@@ -502,6 +514,9 @@ impl Default for Notification {
         Self {
             style: "full".into(),
             position: "bottom right".into(),
+            clip_position: String::new(),
+            screenshot_position: String::new(),
+            preview_position: String::new(),
             beep: false,
             size: 18,
             color: "white".into(),
@@ -732,9 +747,27 @@ impl Fps {
     }
 }
 
+/// What a corner is for: each can have its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    /// Yank's own messages, and the default for the rest.
+    Message,
+    Clip,
+    Screenshot,
+    Preview,
+}
+
 impl Notification {
-    pub fn corner(&self) -> Corner {
-        parse_corner(&self.position).unwrap_or(Corner::BottomRight)
+    pub fn corner(&self, slot: Slot) -> Corner {
+        let own = match slot {
+            Slot::Message => "",
+            Slot::Clip => &self.clip_position,
+            Slot::Screenshot => &self.screenshot_position,
+            Slot::Preview => &self.preview_position,
+        };
+        parse_corner(own)
+            .or_else(|| parse_corner(&self.position))
+            .unwrap_or(Corner::BottomRight)
     }
 
     pub fn full_look(&self) -> Result<Look, String> {
@@ -979,7 +1012,16 @@ impl Config {
                 n.style
             ));
         }
-        corner_ok("notification", &n.position)?;
+        corner_ok("notification", "position", &n.position)?;
+        for (key, text) in [
+            ("clip_position", &n.clip_position),
+            ("screenshot_position", &n.screenshot_position),
+            ("preview_position", &n.preview_position),
+        ] {
+            if !text.trim().is_empty() {
+                corner_ok("notification", key, text)?;
+            }
+        }
         n.full_look()?;
         n.minimal_look()?;
         if !matches!(n.flash.mode.as_str(), "box" | "border") {
@@ -1008,7 +1050,7 @@ impl Config {
                 f.counter
             ));
         }
-        corner_ok("fps", &f.position)?;
+        corner_ok("fps", "position", &f.position)?;
         f.look()?;
         f.not_recording()?;
         Ok(())
@@ -1066,10 +1108,10 @@ impl Config {
     }
 }
 
-fn corner_ok(section: &str, text: &str) -> Result<(), String> {
+fn corner_ok(section: &str, key: &str, text: &str) -> Result<(), String> {
     parse_corner(text).map(|_| ()).ok_or_else(|| {
         format!(
-            "[{section}] position \"{text}\" isn't a corner: use \"top left\", \"top right\", \"bottom right\" or \"bottom left\" (or 1-4)"
+            "[{section}] {key} \"{text}\" isn't a corner: use \"top left\", \"top right\", \"bottom right\" or \"bottom left\" (or 1-4)"
         )
     })
 }
@@ -1095,6 +1137,19 @@ mod tests {
         cfg.recording.apps = vec!["cs2".into()];
         assert!(cfg.validate().is_ok());
         assert!(!cfg.needs_restart(&Config::default()));
+    }
+
+    #[test]
+    fn corners_of_their_own() {
+        let mut cfg: Config =
+            toml::from_str("[notification]\nposition = 1\npreview_position = \"bottom right\"").unwrap();
+        cfg.validate().unwrap();
+        let n = &cfg.notification;
+        assert_eq!(n.corner(Slot::Message), Corner::TopLeft);
+        assert_eq!(n.corner(Slot::Clip), Corner::TopLeft);
+        assert_eq!(n.corner(Slot::Preview), Corner::BottomRight);
+        cfg.notification.clip_position = "middle".into();
+        assert!(cfg.validate().unwrap_err().contains("clip_position"));
     }
 
     #[test]

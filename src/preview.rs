@@ -1,4 +1,4 @@
-//! The small picture that pops up in the notification corner after a
+//! The small picture that pops up in a corner (preview_position) after a
 //! screenshot. Click it to open the file, drag it into another program
 //! (dragout.rs), right-click to close it; it stays while the mouse is on it.
 //!
@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_TIMER,
 };
 
+use crate::config::{Corner, Slot};
 use crate::panel::Bitmap;
 use crate::screenshot::Image;
 use crate::toast::{self, FADE_IN, FADE_OUT};
@@ -64,12 +65,16 @@ pub fn init(instance: HINSTANCE) {
     INSTANCE.with(|i| i.set(instance));
 }
 
-/// On the UI thread. Replaces whatever is in the corner.
+fn corner() -> Corner {
+    config::current().notification.corner(Slot::Preview)
+}
+
+/// On the UI thread. Replaces whatever is in its corner.
 pub fn show(preview: Preview) {
     close();
-    toast::dismiss();
+    toast::dismiss(corner());
     let Preview { thumb, path } = preview;
-    let Some((x, y)) = toast::place(toast::Kind::Full, thumb.w, thumb.h) else { return };
+    let Some((x, y)) = toast::place(corner(), toast::Kind::Full, thumb.w, thumb.h) else { return };
     let instance = INSTANCE.with(|i| i.get());
     let Some(hwnd) = panel::create_window(instance, w!("YankPreview"), true) else { return };
     let seconds = config::current().screenshots.preview_seconds;
@@ -146,7 +151,7 @@ unsafe fn tick(hwnd: HWND) {
     match state {
         Some((level, w, h)) if !guard::foreground_blocked() => {
             // Re-placed every time: the FPS counter may have appeared.
-            if let Some((x, y)) = toast::place(toast::Kind::Full, w, h) {
+            if let Some((x, y)) = toast::place(corner(), toast::Kind::Full, w, h) {
                 panel::update(hwnd, x, y, (level.clamp(0.0, 1.0) * 255.0) as u8);
             }
         }

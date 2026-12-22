@@ -20,6 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
+use crate::config::Slot;
 use crate::preview::Preview;
 use crate::toast::Kind;
 use crate::{app, config, guard, hotkey, overlay, preview, toast, tray, winapi};
@@ -160,12 +161,12 @@ fn show_note(note: Note) {
         // (Failed saves beep on their own, blocked or not.)
         Note::Error(text) => {
             if !blocked {
-                toast::show(Kind::Full, &text);
+                toast::show(Kind::Full, Slot::Message, &text);
             }
         }
         Note::Info(text) => {
             if !blocked && n.style != "off" {
-                toast::show(Kind::Full, &text);
+                toast::show(Kind::Full, Slot::Message, &text);
             }
         }
         // Recording is down: the clip only has what came before.
@@ -195,11 +196,12 @@ fn saved(screenshot: bool, details: &str, short: &str) {
         }
         return;
     }
+    let slot = if screenshot { Slot::Screenshot } else { Slot::Clip };
     match n.style.as_str() {
-        "full" => toast::show(Kind::Full, details),
+        "full" => toast::show(Kind::Full, slot, details),
         // Minimal when the counter isn't on screen to flash.
         "flash" if overlay::flash(screenshot) => {}
-        _ => toast::show(Kind::Minimal, short),
+        _ => toast::show(Kind::Minimal, slot, short),
     }
 }
 
