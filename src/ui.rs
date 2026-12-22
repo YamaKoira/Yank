@@ -39,10 +39,13 @@ const TRAY_RETRY_MS: u32 = 3000;
 const HOTKEY_SAVE: i32 = 1;
 const HOTKEY_SCREENSHOT: i32 = 2;
 const HOTKEY_FPS: i32 = 3;
+const HOTKEY_REGION: i32 = 4;
 
 static MAIN_HWND: AtomicUsize = AtomicUsize::new(0);
 /// Is video arriving right now?
 static RECORDING: AtomicBool = AtomicBool::new(false);
+/// Nothing to record right now: no listed program runs (trigger.rs).
+static WAITING: AtomicBool = AtomicBool::new(false);
 /// Notifications sent before the window exists (e.g. ffmpeg missing).
 static PENDING: Mutex<Vec<Note>> = Mutex::new(Vec::new());
 
@@ -106,6 +109,11 @@ pub fn post(note: Note) {
     }
 }
 
+/// The hidden main window (null before run() and after Quit).
+pub fn main_window() -> HWND {
+    HWND(MAIN_HWND.load(Ordering::SeqCst) as *mut _)
+}
+
 /// Is anything being recorded right now?
 pub fn recording() -> bool {
     RECORDING.load(Ordering::SeqCst)
@@ -113,9 +121,24 @@ pub fn recording() -> bool {
 
 /// From capture.rs: colours the tray icon and the FPS counter.
 pub fn set_recording(on: bool) {
-    if RECORDING.swap(on, Ordering::SeqCst) == on {
-        return;
+    if RECORDING.swap(on, Ordering::SeqCst) != on {
+        state_changed();
     }
+}
+
+/// Is recording off on purpose, until a listed program starts?
+pub fn waiting() -> bool {
+    WAITING.load(Ordering::SeqCst)
+}
+
+/// From trigger.rs.
+pub fn set_waiting(on: bool) {
+    if WAITING.swap(on, Ordering::SeqCst) != on {
+        state_changed();
+    }
+}
+
+fn state_changed() {
     // No window yet: tray::add reads the state itself.
     let raw = MAIN_HWND.load(Ordering::SeqCst);
     if raw != 0 {
@@ -144,7 +167,7 @@ fn show_note(note: Note) {
             }
         }
         // Recording is down: the clip only has what came before.
-        Note::Clip { details } if !recording() => saved(
+        Note::Clip { details } if !recording() && !waiting() => saved(
             false,
             &format!("{details}\nNot recording right now!"),
             "Clip saved, not recording!",
@@ -228,12 +251,19 @@ pub fn run() {
 
         let cfg = config::current();
         let h = &cfg.hotkeys;
-        let mut hello = "Yank is recording".to_string();
+        let mut hello = if cfg.recording.mode == "apps" {
+            "Yank is ready\nRecords while a listed program runs".to_string()
+        } else {
+            "Yank is recording".to_string()
+        };
         if !h.clip.trim().is_empty() {
             hello += &format!("\n{}: save the last {} s", h.clip.trim(), cfg.recording.buffer_seconds);
         }
         if !h.screenshot.trim().is_empty() {
             hello += &format!("\n{}: screenshot", h.screenshot.trim());
+        }
+        if !h.region.trim().is_empty() {
+            hello += &format!("\n{}: region screenshot", h.region.trim());
         }
         notify(hello);
         for note in std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner())) {
@@ -269,6 +299,7 @@ fn register_hotkeys(hwnd: HWND) {
     let h = &cfg.hotkeys;
     register_optional(hwnd, HOTKEY_SAVE, &h.clip, "Save from the tray menu");
     register_optional(hwnd, HOTKEY_SCREENSHOT, &h.screenshot, "Take one from the tray menu");
+    register_optional(hwnd, HOTKEY_REGION, &h.region, "Take one from the tray menu");
     register_optional(hwnd, HOTKEY_FPS, &h.fps, "Set enabled in [fps]");
 }
 
@@ -364,6 +395,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match wparam.0 as i32 {
                 HOTKEY_SAVE => app::save_clip(),
                 HOTKEY_SCREENSHOT => app::take_screenshot(),
+                HOTKEY_REGION => app::take_region(false),
                 HOTKEY_FPS => overlay::toggle(),
                 _ => {}
             }
@@ -386,6 +418,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 WM_RBUTTONUP | WM_CONTEXTMENU => match tray::menu(hwnd) {
                     tray::Command::Save => app::save_clip(),
                     tray::Command::Screenshot => app::take_screenshot(),
+                    tray::Command::Region => app::take_region(true),
                     tray::Command::OpenFolder => app::open_clips_folder(),
                     tray::Command::OpenConfig => app::open_config(),
                     tray::Command::OpenLog => app::open_log(),

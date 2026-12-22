@@ -28,7 +28,8 @@ auto_reload = true
 
 # Programs Yank never draws anything over: no FPS counter, no
 # notifications, no flash while one of them (or something it started) is
-# the active window. Clips and screenshots still work. For games whose
+# the active window. Clips and screenshots still work, except region
+# screenshots (selecting draws over the screen). For games whose
 # anti-cheat doesn't tolerate any overlay. Exe names, e.g. ["destiny2"]
 no_overlay = []
 
@@ -38,7 +39,19 @@ no_overlay = []
 # ffmpeg executable: a name on PATH or a full path. Needs ffmpeg 6.1+.
 ffmpeg = "ffmpeg"
 
-# Monitor to record (0 = main screen).
+# When to record:
+#   "always" = all the time
+#   "apps"   = only while a program in apps is running (checked every 2 s).
+#              The rest of the time ffmpeg is off and the tray icon violet.
+#              After the program closes you can still save its last moments
+#              for buffer_seconds.
+mode = "always"
+
+# Programs for mode = "apps", by exe name, e.g. ["eldenring", "cs2.exe"].
+# List the games themselves: "steam" would record whenever Steam is open.
+apps = []
+
+# Monitor to record (0 = main screen). Screenshots are of this one too.
 monitor = 0
 framerate = 60
 draw_mouse = true
@@ -84,7 +97,12 @@ bitrate = "160k"
 # Pause, ScrollLock, Insert, Delete, Home, End, PageUp, PageDown, Space.
 # "" = no hotkey (the tray menu still works).
 clip = "Alt+F10"
-screenshot = "Ctrl+Shift+I"
+# The monitor from [recording].
+screenshot = "PrintScreen"
+# Freezes the screen: left-drag captures a box on any monitor, Enter the
+# whole monitor. Before that, right-drag draws on it (1 pen, 2 arrow, 3 box,
+# 4 text, C colour, wheel size, Ctrl+Z undo). Esc or the hotkey again cancels.
+region = "Ctrl+PrintScreen"
 fps = "Ctrl+Shift+O"
 
 
@@ -104,6 +122,11 @@ format = "mp4"
 folder = ""
 # "png" (lossless) or "jpg" (smaller).
 format = "png"
+# Also copy every screenshot to the clipboard.
+clipboard = true
+# Region screenshots: the strip at the top that shows the drawing tools and
+# keys (it's never in the picture).
+region_help = true
 
 
 # ---------------------------------------------------------------------------
@@ -229,6 +252,8 @@ pub struct Config {
 #[serde(default)]
 pub struct Recording {
     pub ffmpeg: String,
+    pub mode: String,
+    pub apps: Vec<String>,
     pub monitor: u32,
     pub framerate: u32,
     pub draw_mouse: bool,
@@ -256,6 +281,7 @@ pub struct Audio {
 pub struct Hotkeys {
     pub clip: String,
     pub screenshot: String,
+    pub region: String,
     pub fps: String,
     #[serde(flatten)]
     pub unknown: Unknown,
@@ -275,6 +301,8 @@ pub struct Clips {
 pub struct Screenshots {
     pub folder: String,
     pub format: String,
+    pub clipboard: bool,
+    pub region_help: bool,
     #[serde(flatten)]
     pub unknown: Unknown,
 }
@@ -398,6 +426,8 @@ impl Default for Recording {
     fn default() -> Self {
         Self {
             ffmpeg: "ffmpeg".into(),
+            mode: "always".into(),
+            apps: Vec::new(),
             monitor: 0,
             framerate: 60,
             draw_mouse: true,
@@ -426,7 +456,8 @@ impl Default for Hotkeys {
     fn default() -> Self {
         Self {
             clip: "Alt+F10".into(),
-            screenshot: "Ctrl+Shift+I".into(),
+            screenshot: "PrintScreen".into(),
+            region: "Ctrl+PrintScreen".into(),
             fps: "Ctrl+Shift+O".into(),
             unknown: Unknown::new(),
         }
@@ -441,7 +472,13 @@ impl Default for Clips {
 
 impl Default for Screenshots {
     fn default() -> Self {
-        Self { folder: String::new(), format: "png".into(), unknown: Unknown::new() }
+        Self {
+            folder: String::new(),
+            format: "png".into(),
+            clipboard: true,
+            region_help: true,
+            unknown: Unknown::new(),
+        }
     }
 }
 
@@ -853,6 +890,7 @@ impl Config {
         if self.screenshots.format == "jpeg" {
             self.screenshots.format = "jpg".into();
         }
+        self.recording.mode = self.recording.mode.trim().to_lowercase();
         self.audio.mode = self.audio.mode.trim().to_lowercase();
         self.fps.mode = self.fps.mode.trim().to_lowercase();
         self.fps.counter = self.fps.counter.trim().to_lowercase();
@@ -876,6 +914,13 @@ impl Config {
             return Err("[recording] encoder: AV1 doesn't work with the replay buffer, use h264_... or hevc_...".into());
         }
 
+        if !matches!(r.mode.as_str(), "always" | "apps") {
+            return Err("[recording] mode must be \"always\" or \"apps\"".into());
+        }
+        if r.mode == "apps" && r.apps.iter().all(|a| a.trim().is_empty()) {
+            return Err("[recording] mode = \"apps\" needs at least one program in apps".into());
+        }
+
         if !matches!(self.audio.mode.as_str(), "system" | "apps" | "off") {
             return Err("[audio] mode must be \"system\", \"apps\" or \"off\"".into());
         }
@@ -884,7 +929,9 @@ impl Config {
         }
 
         let h = &self.hotkeys;
-        for (name, key) in [("clip", &h.clip), ("screenshot", &h.screenshot), ("fps", &h.fps)] {
+        let keys =
+            [("clip", &h.clip), ("screenshot", &h.screenshot), ("region", &h.region), ("fps", &h.fps)];
+        for (name, key) in keys {
             if !key.trim().is_empty() {
                 crate::hotkey::parse(key).map_err(|e| format!("[hotkeys] {name}: {e}"))?;
             }
@@ -946,7 +993,8 @@ impl Config {
     }
 
     /// Does going from `old` to this config need ffmpeg restarted?
-    /// (buffer_seconds doesn't: the buffer is just trimmed or allowed to grow.)
+    /// (buffer_seconds doesn't: the buffer is just trimmed or allowed to grow.
+    /// mode and apps don't either: trigger.rs reads them as it goes.)
     pub fn needs_restart(&self, old: &Config) -> bool {
         let (a, b) = (&self.recording, &old.recording);
         a.ffmpeg != b.ffmpeg
@@ -1015,6 +1063,16 @@ mod tests {
         cfg.validate().unwrap();
         assert!(!cfg.needs_restart(&Config::default()));
         assert!(cfg.unknown.is_empty() && cfg.recording.unknown.is_empty() && cfg.fps.unknown.is_empty());
+    }
+
+    #[test]
+    fn recording_by_apps_needs_apps() {
+        let mut cfg = Config::default();
+        cfg.recording.mode = "apps".into();
+        assert!(cfg.validate().is_err());
+        cfg.recording.apps = vec!["cs2".into()];
+        assert!(cfg.validate().is_ok());
+        assert!(!cfg.needs_restart(&Config::default()));
     }
 
     #[test]

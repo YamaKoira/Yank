@@ -11,6 +11,7 @@ use std::thread;
 
 use crate::buffer::{Replay, Snapshot};
 use crate::config::Config;
+use crate::ui;
 use crate::winapi::{self, CREATE_NO_WINDOW};
 
 pub struct Saved {
@@ -23,7 +24,11 @@ pub struct Saved {
 pub fn save(cfg: &Config, replay: &Replay) -> Result<Saved, String> {
     let snap = replay
         .snapshot()
-        .ok_or("nothing recorded yet (capture still starting?)")?;
+        .ok_or(if ui::waiting() {
+            "not recording: no program from [recording] apps is running"
+        } else {
+            "nothing recorded yet (capture still starting?)"
+        })?;
 
     let dir = cfg.output_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;

@@ -1,4 +1,5 @@
-//! The tray icons: a black lens, green while recording, red while not.
+//! The tray icons: a black lens, green while recording, red when
+//! recording is down, violet while waiting for a listed program.
 //!
 //! The .ico files are built into the exe. Each holds the picture drawn
 //! separately for every size, so this picks the one Windows wants.
@@ -13,20 +14,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 static RECORDING: &[u8] = include_bytes!("../assets/recording.ico");
 static STOPPED: &[u8] = include_bytes!("../assets/stopped.ico");
+static WAITING: &[u8] = include_bytes!("../assets/waiting.ico");
 
 thread_local! {
-    /// Made once each: (recording, stopped).
-    static ICONS: Cell<Option<(HICON, HICON)>> = const { Cell::new(None) };
+    /// Made once each: [recording, stopped, waiting].
+    static ICONS: Cell<Option<[HICON; 3]>> = const { Cell::new(None) };
 }
 
-pub fn tray(recording: bool) -> HICON {
-    let (green, red) = ICONS.with(Cell::get).unwrap_or_else(|| {
-        let both = (load(RECORDING), load(STOPPED));
-        ICONS.with(|i| i.set(Some(both)));
-        both
+pub fn tray(recording: bool, waiting: bool) -> HICON {
+    let [green, red, violet] = ICONS.with(Cell::get).unwrap_or_else(|| {
+        let all = [load(RECORDING), load(STOPPED), load(WAITING)];
+        ICONS.with(|i| i.set(Some(all)));
+        all
     });
     if recording {
         green
+    } else if waiting {
+        violet
     } else {
         red
     }

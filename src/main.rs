@@ -1,6 +1,6 @@
 //! Yank: yank a clip from the past.
 //!
-//! Records the screen 24/7 into a RAM ring buffer (ffmpeg does the GPU
+//! Records the screen (24/7, or while a listed program runs) into a RAM ring buffer (ffmpeg does the GPU
 //! capture + encode, Yank just keeps the last N seconds) and saves the
 //! buffer as an .mp4 when the hotkey is pressed. Audio comes from WASAPI
 //! (audio*.rs) and is fed to ffmpeg through its stdin. Runs in the tray.
@@ -13,6 +13,7 @@ compile_error!("Yank is Windows-only for now.");
 #[macro_use]
 mod logging;
 
+mod annotate;
 mod app;
 mod audio;
 mod audio_apps;
@@ -20,6 +21,7 @@ mod audio_device;
 mod autostart;
 mod buffer;
 mod capture;
+mod clipboard;
 mod config;
 mod fps;
 mod guard;
@@ -28,11 +30,13 @@ mod icon;
 mod overlay;
 mod panel;
 mod procs;
+mod region;
 mod save;
 mod screenshot;
 mod stitch;
 mod toast;
 mod tray;
+mod trigger;
 mod ts;
 mod ui;
 mod watch;

@@ -4,6 +4,7 @@
 Not part of the build, only for changing the icons. Needs: pip install
 cairocffi pillow (and the Cairo library). Writes next to this file:
   recording / stopped   tray icon, green / red
+  waiting               tray icon, violet: waiting for a listed program
   yank                  yank.exe itself, violet
 To recolour one, change its line in PAL (highlight, middle, dark edge, glow).
 """
@@ -14,6 +15,7 @@ from PIL import Image
 PAL={'recording':dict(hi=(.72,1,.62),mid=(.13,.86,.30),lo=(.01,.36,.12),glow=(.2,1,.4)),
      'stopped':dict(hi=(1,.74,.62),mid=(.96,.14,.13),lo=(.42,.0,.03),glow=(1,.25,.2)),
      'yank':dict(hi=(.90,.74,1),mid=(.56,.22,.96),lo=(.17,.03,.40),glow=(.62,.3,1))}
+PAL['waiting']=PAL['yank']
 def rad(x,y,r,stops,fx=None,fy=None):
     g=c.RadialGradient(fx if fx is not None else x,fy if fy is not None else y,0,x,y,r)
     for o,col in stops: g.add_color_stop_rgba(o,*col)

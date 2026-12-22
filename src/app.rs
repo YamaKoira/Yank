@@ -12,7 +12,9 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::buffer::Replay;
-use crate::{audio, autostart, capture, config, guard, save, screenshot, ui, winapi};
+use crate::{
+    audio, autostart, capture, clipboard, config, guard, region, save, screenshot, ui, winapi,
+};
 
 pub struct App {
     pub exe_dir: PathBuf,
@@ -92,40 +94,84 @@ pub fn save_clip() {
 
 /// Hotkey / tray: screenshot of the recorded monitor (on its own thread).
 pub fn take_screenshot() {
-    let app = get();
-    if app.shooting.swap(true, Ordering::SeqCst) {
+    if get().shooting.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    thread::spawn(|| {
+        let image = screenshot::capture(config::current().recording.monitor);
+        finish_screenshot(image);
+        get().shooting.store(false, Ordering::SeqCst);
+    });
+}
+
+/// Hotkey / tray: drag a box (and draw, annotate.rs), screenshot what's in it. Pressing the hotkey
+/// again while selecting cancels.
+pub fn take_region(from_menu: bool) {
+    static SELECTING: AtomicBool = AtomicBool::new(false);
+    if region::cancel() {
+        return;
+    }
+    // The selection covers the screen, so no_overlay counts for it too.
+    if guard::foreground_blocked() {
+        info!("no region screenshot over a no_overlay program");
+        winapi::beep(false);
+        return;
+    }
+    if SELECTING.swap(true, Ordering::SeqCst) {
         return;
     }
     thread::spawn(move || {
-        audio::com_init(); // WIC is COM
-        let cfg = config::current();
-        let result = screenshot::capture(cfg.recording.monitor).and_then(|img| {
-            let dir = cfg.screenshot_dir();
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-            let path = save::unique_path(&dir, &cfg.screenshots.format);
-            screenshot::encode(&img, &path, cfg.screenshots.format == "jpg").inspect_err(|_| {
-                let _ = std::fs::remove_file(&path);
-            })?;
-            Ok((path, img.width, img.height))
-        });
-        match result {
-            Ok((path, w, h)) => {
-                info!("screenshot {}x{h} saved to {}", w, path.display());
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+        if from_menu {
+            // The menu fades out; without this it's still in the picture.
+            thread::sleep(Duration::from_millis(300));
+        }
+        let picked = region::pick(config::current().screenshots.region_help);
+        SELECTING.store(false, Ordering::SeqCst);
+        if let Some(image) = picked.transpose() {
+            get().shooting.store(true, Ordering::SeqCst);
+            finish_screenshot(image);
+            get().shooting.store(false, Ordering::SeqCst);
+        }
+    });
+}
+
+/// Copy a screenshot to the clipboard, save it and say so.
+fn finish_screenshot(image: Result<screenshot::Image, String>) {
+    audio::com_init(); // WIC is COM
+    let cfg = config::current();
+    let mut not_copied = None;
+    let result = image.and_then(|img| {
+        if cfg.screenshots.clipboard {
+            not_copied = clipboard::copy(&img, ui::main_window()).err();
+        }
+        let dir = cfg.screenshot_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+        let path = save::unique_path(&dir, &cfg.screenshots.format);
+        screenshot::encode(&img, &path, cfg.screenshots.format == "jpg").inspect_err(|_| {
+            let _ = std::fs::remove_file(&path);
+        })?;
+        Ok((path, img.width, img.height))
+    });
+    match result {
+        Ok((path, w, h)) => {
+            info!("screenshot {w}x{h} saved to {}", path.display());
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if let Some(e) = not_copied {
+                warn!("screenshot not copied to the clipboard: {e}");
+                ui::alert(format!("Screenshot saved, but not copied\n{name}"));
+            } else {
                 ui::post(ui::Note::Screenshot { details: format!("Screenshot saved\n{name}") });
             }
-            Err(e) => {
-                error!("screenshot failed: {e}");
-                winapi::beep(false);
-                ui::alert(format!("Screenshot failed\n{}", shorten(&e, 200)));
-            }
         }
-        app.shooting.store(false, Ordering::SeqCst);
-    });
+        Err(e) => {
+            error!("screenshot failed: {e}");
+            winapi::beep(false);
+            ui::alert(format!("Screenshot failed\n{}", shorten(&e, 200)));
+        }
+    }
 }
 
 pub fn open_clips_folder() {

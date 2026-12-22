@@ -44,7 +44,7 @@ fn key_code(key: &str) -> Option<u32> {
         }
     }
     Some(match key {
-        "printscreen" | "prtsc" => 0x2C,
+        "printscreen" | "prtsc" | "prtscn" | "prtscr" | "prntscrn" => 0x2C,
         "pause" => 0x13,
         "scrolllock" => 0x91,
         "insert" | "ins" => 0x2D,

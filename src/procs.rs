@@ -47,6 +47,14 @@ fn matches(exe: &str, wanted: &str) -> bool {
     exe == wanted || exe.strip_suffix(".exe") == Some(wanted.as_str())
 }
 
+/// The first running program from the list, if any.
+pub fn running(apps: &[String]) -> Option<String> {
+    list()
+        .into_iter()
+        .find(|p| apps.iter().any(|a| matches(&p.name, a)))
+        .map(|p| p.name)
+}
+
 /// Running processes from the list whose parent isn't also on the list.
 /// Capturing a root's process tree covers its children too (Discord,
 /// browsers and some games play audio from a child process).

@@ -365,7 +365,7 @@ dependencies = [
 
 [[package]]
 name = "yank"
-version = "0.6.6"
+version = "0.7.0"
 dependencies = [
  "serde",
  "toml 0.8.23",

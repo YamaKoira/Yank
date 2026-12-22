@@ -31,7 +31,7 @@ const JPEG_QUALITY: f32 = 0.92;
 pub struct Image {
     pub width: u32,
     pub height: u32,
-    bgr: Vec<u8>,
+    pub bgr: Vec<u8>,
 }
 
 /// Grab what monitor `monitor` (same numbering as the clips) shows right now.

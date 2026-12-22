@@ -15,7 +15,7 @@ use crate::buffer::Replay;
 use crate::config::{self, Config};
 use crate::watch::{self, Watch};
 use crate::winapi::{self, CREATE_NO_WINDOW};
-use crate::{ts, ui};
+use crate::{trigger, ts, ui};
 
 /// Set by Reload config: restart ffmpeg with the new settings.
 static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -28,6 +28,8 @@ pub fn request_restart() {
 enum End {
     /// Asked for (config reload / new audio format).
     Restart,
+    /// mode = "apps" and the last listed program is gone.
+    NotNeeded,
     /// ffmpeg quit by itself.
     Exited(String),
     /// Windows took the screen capture away (watch.rs killed ffmpeg).
@@ -140,6 +142,8 @@ struct Status {
     failing: bool,
     /// No video since then. None while it's flowing.
     down_since: Option<Instant>,
+    /// mode = "apps": say that recording started for this program, once it really has.
+    started_for: Option<String>,
 }
 
 impl Status {
@@ -148,8 +152,11 @@ impl Status {
             ui::set_recording(true);
             info!("recording ({:.1} s without video before this)", t.elapsed().as_secs_f64());
         }
+        let started_for = self.started_for.take();
         if std::mem::take(&mut self.failing) {
             ui::notify("Recording again".into());
+        } else if let Some(name) = started_for {
+            ui::notify(format!("Recording started\n{name}"));
         }
     }
 }
@@ -170,9 +177,15 @@ fn wait_for_desktop() -> bool {
 fn supervise(replay: &Replay) {
     let mut last: (String, Vec<String>) = Default::default();
     let mut quick_fails: u32 = 0;
-    let mut status = Status { failing: false, down_since: Some(Instant::now()) };
+    let mut status = Status { failing: false, down_since: Some(Instant::now()), started_for: None };
     let mut grace_until: Option<Instant> = None;
+    // Was the last run ended by (or is this before) the wait for a listed program?
+    let mut fresh = true;
     loop {
+        let app = trigger::wait(replay);
+        if std::mem::take(&mut fresh) {
+            status.started_for = app;
+        }
         if wait_for_desktop() {
             grace_until = Some(Instant::now() + GRACE);
         }
@@ -202,6 +215,13 @@ fn supervise(replay: &Replay) {
             Ok(End::Restart) => {
                 info!("restarting capture");
                 continue; // no waiting
+            }
+            Ok(End::NotNeeded) => {
+                info!("no listed program is running anymore: recording stopped");
+                status.failing = false;
+                quick_fails = 0;
+                fresh = true;
+                continue;
             }
             Ok(End::ScreenLost) => {
                 warn!("Windows took the screen capture away");
@@ -357,9 +377,15 @@ fn run_once(
     let mut pending: Vec<u8> = Vec::with_capacity(128 * 1024);
 
     let mut requested = false;
+    let mut not_needed = false;
+    let mut stop = trigger::Stop::new();
     loop {
         if restart.load(Ordering::SeqCst) || RESTART_REQUESTED.swap(false, Ordering::SeqCst) {
             requested = true;
+            break;
+        }
+        if stop.now() {
+            not_needed = true;
             break;
         }
         let n = match out.read(&mut buf) {
@@ -402,6 +428,8 @@ fn run_once(
     }
     Ok(if requested {
         End::Restart
+    } else if not_needed {
+        End::NotNeeded
     } else if watch.screen_lost() {
         End::ScreenLost
     } else if watch.stalled() {

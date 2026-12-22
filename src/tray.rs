@@ -1,4 +1,5 @@
-//! Tray icon (green = recording, red = not) and its right-click menu.
+//! Tray icon (green = recording, violet = waiting for a listed
+//! program, red = recording is down) and its right-click menu.
 
 use std::mem::size_of;
 
@@ -21,6 +22,7 @@ pub enum Command {
     None,
     Save,
     Screenshot,
+    Region,
     OpenFolder,
     OpenConfig,
     OpenLog,
@@ -35,11 +37,18 @@ const ID_RELOAD: usize = 4;
 const ID_QUIT: usize = 5;
 const ID_CONFIG: usize = 6;
 const ID_SCREENSHOT: usize = 7;
+const ID_REGION: usize = 8;
 const ID_TITLE: usize = 100;
 
 /// Tooltip and menu title: says so when nothing is being recorded.
 fn title() -> String {
-    let state = if ui::recording() { "" } else { " (not recording)" };
+    let state = if ui::recording() {
+        ""
+    } else if ui::waiting() {
+        " (waiting for a listed program)"
+    } else {
+        " (not recording)"
+    };
     format!("Yank {}{state}", env!("CARGO_PKG_VERSION"))
 }
 
@@ -52,7 +61,7 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
         uCallbackMessage: WM_TRAY,
         ..Default::default()
     };
-    data.hIcon = icon::tray(ui::recording());
+    data.hIcon = icon::tray(ui::recording(), ui::waiting());
     let tip: Vec<u16> = title().encode_utf16().collect();
     let n = tip.len().min(data.szTip.len() - 1);
     data.szTip[..n].copy_from_slice(&tip[..n]);
@@ -94,6 +103,7 @@ pub fn menu(hwnd: HWND) -> Command {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, ID_SAVE, w!("Save clip"));
         let _ = AppendMenuW(menu, MF_STRING, ID_SCREENSHOT, w!("Take screenshot"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_REGION, w!("Take region screenshot"));
         let _ = AppendMenuW(menu, MF_STRING, ID_FOLDER, w!("Open clips folder"));
         let _ = AppendMenuW(menu, MF_STRING, ID_CONFIG, w!("Open config"));
         let _ = AppendMenuW(menu, MF_STRING, ID_LOG, w!("Open log"));
@@ -121,6 +131,7 @@ pub fn menu(hwnd: HWND) -> Command {
         match picked {
             ID_SAVE => Command::Save,
             ID_SCREENSHOT => Command::Screenshot,
+            ID_REGION => Command::Region,
             ID_FOLDER => Command::OpenFolder,
             ID_CONFIG => Command::OpenConfig,
             ID_LOG => Command::OpenLog,
