@@ -59,10 +59,12 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     data
 }
 
-pub fn add(hwnd: HWND) {
+/// False if Windows didn't take it (right after logging in, Explorer can be too busy to answer): try again later.
+pub fn add(hwnd: HWND) -> bool {
     let data = icon_data(hwnd);
-    if !unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool() {
-        warn!("could not add the tray icon");
+    unsafe {
+        // "Failed" can also mean that it answered too late: then it's there after all.
+        Shell_NotifyIconW(NIM_ADD, &data).as_bool() || Shell_NotifyIconW(NIM_MODIFY, &data).as_bool()
     }
 }
 

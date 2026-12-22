@@ -13,7 +13,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, MessageBoxW,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+    MessageBoxW, MSGFLT_ALLOW,
     PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, TranslateMessage,
     KillTimer, SetTimer, HMENU, MB_ICONERROR, MB_OK, MSG, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
     WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
@@ -31,6 +32,9 @@ const WM_RECORDING: u32 = WM_APP + 3;
 /// Checks yank.toml for saved changes (auto_reload).
 const RELOAD_TIMER: usize = 8;
 const RELOAD_CHECK_MS: u32 = 1000;
+/// Tries to add the tray icon again until it's there.
+const TRAY_TIMER: usize = 9;
+const TRAY_RETRY_MS: u32 = 3000;
 
 const HOTKEY_SAVE: i32 = 1;
 const HOTKEY_SCREENSHOT: i32 = 2;
@@ -210,10 +214,13 @@ pub fn run() {
             }
         };
         MAIN_HWND.store(hwnd.0 as usize, Ordering::SeqCst);
-        TASKBAR_CREATED.with(|c| c.set(RegisterWindowMessageW(w!("TaskbarCreated"))));
+        let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
+        TASKBAR_CREATED.with(|c| c.set(taskbar_created));
+        // Run as admin (for the FPS counter), Explorer's message wouldn't get through on its own.
+        let _ = ChangeWindowMessageFilterEx(hwnd, taskbar_created, MSGFLT_ALLOW, None);
 
         toast::init(instance);
-        tray::add(hwnd);
+        add_tray_icon(hwnd);
         register_hotkeys(hwnd);
         overlay::init(instance, hwnd);
         CONFIG_MTIME.with(|m| m.set(config_mtime()));
@@ -242,6 +249,17 @@ pub fn run() {
         overlay::shutdown();
         tray::remove(hwnd);
         MAIN_HWND.store(0, Ordering::SeqCst);
+    }
+}
+
+fn add_tray_icon(hwnd: HWND) {
+    unsafe {
+        if tray::add(hwnd) {
+            let _ = KillTimer(hwnd, TRAY_TIMER);
+        } else {
+            warn!("could not add the tray icon yet");
+            SetTimer(hwnd, TRAY_TIMER, TRAY_RETRY_MS, None);
+        }
     }
 }
 
@@ -304,10 +322,16 @@ fn set_reload_timer(hwnd: HWND) {
 }
 
 /// Once a second with auto_reload: reload if yank.toml was saved since.
-/// A deleted file is left alone (Open config writes the defaults again).
+/// A deleted file is left alone (Open config writes the defaults again), and so is one that is still being
+/// written: some editors empty the file first, and an empty file would mean "all defaults" (and an empty buffer).
 fn check_config_changed(hwnd: HWND) {
     let Some(now) = config_mtime() else { return };
     if CONFIG_MTIME.with(Cell::get) != Some(now) {
+        let settled = now.elapsed().is_ok_and(|t| t.as_millis() >= 400) || now > SystemTime::now();
+        let empty = std::fs::metadata(app::config_path()).is_ok_and(|m| m.len() == 0);
+        if !settled || empty {
+            return; // next time
+        }
         CONFIG_MTIME.with(|m| m.set(Some(now)));
         info!("yank.toml changed, reloading");
         reload(hwnd);
@@ -349,6 +373,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             overlay::tick();
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == TRAY_TIMER => {
+            add_tray_icon(hwnd);
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == RELOAD_TIMER => {
             check_config_changed(hwnd);
             LRESULT(0)
@@ -387,7 +415,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         m if m != 0 && m == TASKBAR_CREATED.with(Cell::get) => {
-            tray::add(hwnd);
+            add_tray_icon(hwnd);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),

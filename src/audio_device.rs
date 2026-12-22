@@ -2,18 +2,19 @@
 //! (whatever your speakers/headphones play).
 //!
 //! Loopback delivers nothing while nothing is playing; the Pacer pads that
-//! with silence. If the device goes away (headphones unplugged, default
-//! device switched), it keeps writing silence and reopens the new default
-//! device.
+//! with silence. If the device goes away (headphones unplugged), it keeps
+//! writing silence and reopens the new default device. If another device
+//! becomes the default while this one stays plugged in, Windows says
+//! nothing (the old one just goes quiet), so that is checked once a second.
 
 use std::process::ChildStdin;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Media::Audio::{
-    eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
+    eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator,
     MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
     AUDCLNT_STREAMFLAGS_LOOPBACK, WAVEFORMATEX,
 };
@@ -23,17 +24,38 @@ use crate::audio::{com_init, Format, Pacer};
 
 /// Poll interval. WASAPI's shared-mode period is 10 ms.
 const TICK: Duration = Duration::from_millis(10);
+/// How often to look whether the default device is still the same one.
+const FOLLOW: Duration = Duration::from_secs(1);
 /// WASAPI buffer: 200 ms (in 100 ns units).
 const BUFFER_100NS: i64 = 2_000_000;
 
-fn default_client() -> Result<IAudioClient, String> {
+fn enumerator() -> Result<IMMDeviceEnumerator, String> {
     unsafe {
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-                .map_err(|e| format!("device enumerator: {e}"))?;
-        let device = enumerator
+        CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            .map_err(|e| format!("device enumerator: {e}"))
+    }
+}
+
+fn default_device(devices: &IMMDeviceEnumerator) -> Result<IMMDevice, String> {
+    unsafe {
+        devices
             .GetDefaultAudioEndpoint(eRender, eConsole)
-            .map_err(|e| format!("no default output device: {e}"))?;
+            .map_err(|e| format!("no default output device: {e}"))
+    }
+}
+
+/// Windows' own name for a device, the same as long as it exists.
+fn device_id(device: &IMMDevice) -> Option<String> {
+    unsafe {
+        let id = device.GetId().ok()?;
+        let text = id.to_string().ok();
+        CoTaskMemFree(Some(id.0 as *const _));
+        text
+    }
+}
+
+fn client_of(device: &IMMDevice) -> Result<IAudioClient, String> {
+    unsafe {
         device
             .Activate::<IAudioClient>(CLSCTX_ALL, None)
             .map_err(|e| format!("activating the device: {e}"))
@@ -64,7 +86,7 @@ unsafe fn read_format(p: *const WAVEFORMATEX) -> Result<Format, String> {
 /// Format of the default output device, needed for ffmpeg's command line.
 pub fn mix_format() -> Result<Format, String> {
     com_init();
-    let client = default_client()?;
+    let client = client_of(&default_device(&enumerator()?)?)?;
     unsafe {
         let mix = client.GetMixFormat().map_err(|e| format!("mix format: {e}"))?;
         let format = read_format(mix);
@@ -74,6 +96,9 @@ pub fn mix_format() -> Result<Format, String> {
 }
 
 struct Loopback {
+    devices: IMMDeviceEnumerator,
+    /// The device being recorded.
+    id: Option<String>,
     client: IAudioClient,
     capture: IAudioCaptureClient,
     format: Format,
@@ -81,7 +106,10 @@ struct Loopback {
 
 impl Loopback {
     fn open() -> Result<Self, String> {
-        let client = default_client()?;
+        let devices = enumerator()?;
+        let device = default_device(&devices)?;
+        let id = device_id(&device);
+        let client = client_of(&device)?;
         unsafe {
             let mix = client.GetMixFormat().map_err(|e| format!("mix format: {e}"))?;
             let format = read_format(mix);
@@ -100,8 +128,14 @@ impl Loopback {
             let capture: IAudioCaptureClient =
                 client.GetService().map_err(|e| format!("capture client: {e}"))?;
             client.Start().map_err(|e| format!("start: {e}"))?;
-            Ok(Self { client, capture, format })
+            Ok(Self { devices, id, client, capture, format })
         }
+    }
+
+    /// Another device is the default now. (No default at all, for a moment while they change: not yet.)
+    fn replaced(&self) -> bool {
+        let now = default_device(&self.devices).ok().and_then(|device| device_id(&device));
+        now.is_some() && self.id.is_some() && now != self.id
     }
 }
 
@@ -118,11 +152,25 @@ enum Stop {
     Pipe,
     /// The audio device failed: reopen the (new) default device.
     Device(String),
+    /// Another device became the default: go on with that one.
+    Switched,
+    /// The PC slept: the capture starts over.
+    Slept,
 }
 
 fn pump(lb: &Loopback, p: &mut Pacer) -> Stop {
     let frame_bytes = lb.format.frame_bytes();
+    let mut checked = Instant::now();
     loop {
+        if checked.elapsed() >= FOLLOW {
+            checked = Instant::now();
+            if p.slept() {
+                return Stop::Slept;
+            }
+            if lb.replaced() {
+                return Stop::Switched;
+            }
+        }
         loop {
             let pending = match unsafe { lb.capture.GetNextPacketSize() } {
                 Ok(n) => n,
@@ -175,6 +223,14 @@ pub fn run(out: ChildStdin, format: Format, restart: &AtomicBool) {
                 }
                 match pump(&lb, &mut p) {
                     Stop::Pipe => return,
+                    Stop::Slept => {
+                        restart.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                    Stop::Switched => {
+                        info!("another output device is the default now, following it");
+                        continue;
+                    }
                     Stop::Device(e) => {
                         warn!("desktop audio lost ({e}), recording silence until it's back");
                         lost = true;
@@ -199,6 +255,10 @@ pub fn run(out: ChildStdin, format: Format, restart: &AtomicBool) {
 
         // Keep the stream going with silence, retry about once a second.
         for _ in 0..100 {
+            if p.slept() {
+                restart.store(true, Ordering::SeqCst);
+                return;
+            }
             if p.pad().is_err() {
                 return;
             }

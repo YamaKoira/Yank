@@ -85,6 +85,7 @@ fn main() {
 
     // Runs the tray, hotkey and notifications until Quit.
     ui::run();
+    app::finish_saving();
 
     info!("Yank quitting");
     // ffmpeg exits on its own once its pipes close with us.

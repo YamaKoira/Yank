@@ -20,6 +20,7 @@ use std::mem::{offset_of, size_of};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use windows::core::{w, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS};
@@ -79,6 +80,8 @@ const SOURCES: [Source; 3] = [
 ];
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Which start this is: a reader that ends late must not stop the session after it.
+static GENERATION: AtomicU32 = AtomicU32::new(0);
 /// Process whose frames are counted (0 = none).
 static TARGET: AtomicU32 = AtomicU32::new(0);
 static FREQ: AtomicI64 = AtomicI64::new(1);
@@ -204,8 +207,23 @@ pub fn start() -> Result<(), StartError> {
         }
     }
 
+    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     RUNNING.store(true, Ordering::SeqCst);
-    thread::spawn(read_events);
+    thread::spawn(move || {
+        let started = Instant::now();
+        read_events();
+        // Not ended by stop(): something else closed the session (another tracing tool, or sleep). Let the
+        // counter start a new one, but not over and over if that keeps happening.
+        if GENERATION.load(Ordering::SeqCst) == generation && running() {
+            if started.elapsed() < Duration::from_secs(10) {
+                thread::sleep(Duration::from_secs(10));
+            }
+            if GENERATION.load(Ordering::SeqCst) == generation && RUNNING.swap(false, Ordering::SeqCst) {
+                info!("fps: the event session ended by itself");
+                stop_session();
+            }
+        }
+    });
     info!("fps: reading frame events");
     Ok(())
 }
@@ -276,7 +294,6 @@ fn read_events() {
         let trace = OpenTraceW(&mut log);
         if trace.Value == u64::MAX {
             warn!("fps: could not open the frame event session");
-            stop();
             return;
         }
         let r = ProcessTrace(&[trace], None, None);

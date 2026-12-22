@@ -177,6 +177,9 @@ fn supervise(replay: &Replay) {
             grace_until = Some(Instant::now() + GRACE);
         }
 
+        // Cleared before reading the config: a change that lands right after this asks for another restart,
+        // instead of being taken for this one and lost.
+        RESTART_REQUESTED.store(false, Ordering::SeqCst);
         let cfg = config::current();
         let cfg = cfg.as_ref();
         let audio = audio_source(cfg);
@@ -252,6 +255,33 @@ fn supervise(replay: &Replay) {
     }
 }
 
+/// Recording runs for days: a message ffmpeg repeats for every frame is only logged now and then.
+#[derive(Default)]
+struct Repeats {
+    minute: Option<Instant>,
+    logged: u32,
+}
+
+impl Repeats {
+    const PER_MINUTE: u32 = 30;
+
+    fn worth_logging(&mut self, line: &str) -> bool {
+        // Why the run ended always counts.
+        if line.contains("AcquireNextFrame") || line.contains("Error") {
+            return true;
+        }
+        if self.minute.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+            self.minute = Some(Instant::now());
+            self.logged = 0;
+        }
+        self.logged += 1;
+        if self.logged == Self::PER_MINUTE {
+            info!("(more messages from ffmpeg this minute are left out)");
+        }
+        self.logged < Self::PER_MINUTE
+    }
+}
+
 fn audio_source(cfg: &Config) -> Option<(Format, Source)> {
     match cfg.audio.mode.as_str() {
         "apps" => Some((audio::APP_FORMAT, Source::Apps(cfg.audio.apps.clone()))),
@@ -261,8 +291,10 @@ fn audio_source(cfg: &Config) -> Option<(Format, Source)> {
                 Some((f, Source::System))
             }
             Err(e) => {
-                warn!("no desktop audio this run ({e}), recording video only");
-                None
+                // Started with Windows, before its sound was up, or no speakers plugged in: record silence
+                // until there is a device (audio_device.rs), not a whole session without sound.
+                warn!("no desktop audio yet ({e}), recording silence until there is");
+                Some((audio::APP_FORMAT, Source::System))
             }
         },
         _ => None,
@@ -276,8 +308,6 @@ fn run_once(
     audio: Option<(Format, Source)>,
     status: &mut Status,
 ) -> std::io::Result<End> {
-    // This run already uses the newest config.
-    RESTART_REQUESTED.store(false, Ordering::SeqCst);
     let mut child = Command::new(&cfg.recording.ffmpeg)
         .args(args)
         .stdin(if audio.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -299,11 +329,18 @@ fn run_once(
     let stderr_reader = stderr.map(|err| {
         let (watch, child) = (watch.clone(), child.clone());
         thread::spawn(move || {
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                let line = line.trim();
+            // Bytes, not lines(): one odd character in a message must not end this (ffmpeg would hang on a full pipe).
+            let mut reader = BufReader::new(err);
+            let mut raw = Vec::new();
+            let mut repeats = Repeats::default();
+            while reader.read_until(b'\n', &mut raw).is_ok_and(|n| n > 0) {
+                let line = String::from_utf8_lossy(&raw).trim().to_string();
+                raw.clear();
                 if !line.is_empty() {
-                    warn!("ffmpeg: {line}");
-                    if watch.stderr_line(line) {
+                    if repeats.worth_logging(&line) {
+                        warn!("ffmpeg: {line}");
+                    }
+                    if watch.stderr_line(&line) {
                         watch::kill(&child);
                     }
                 }
@@ -372,4 +409,25 @@ fn run_once(
     } else {
         End::Exited(exit.to_string())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_messages_are_thinned_out() {
+        let mut r = Repeats::default();
+        let logged = (0..500).filter(|_| r.worth_logging("Non-monotonous DTS")).count();
+        assert_eq!(logged, Repeats::PER_MINUTE as usize - 1);
+        assert!(r.worth_logging("[ddagrab] AcquireNextFrame failed: 887a0026"));
+    }
+
+    #[test]
+    fn the_command_line_has_sound_in_and_out() {
+        let cfg = Config::default();
+        let with = args(&cfg, Some(audio::APP_FORMAT)).join(" ");
+        assert!(with.contains("-f f32le -ar 48000 -ac 2") && with.contains("-map 1:a") && with.ends_with("pipe:1"));
+        assert!(!args(&cfg, None).join(" ").contains("pipe:0"));
+    }
 }

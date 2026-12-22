@@ -70,11 +70,11 @@ pub fn com_init() {
 }
 
 /// Start feeding audio into ffmpeg's stdin. `restart` is set if the capture
-/// has to restart ffmpeg (output device changed its format).
+/// has to restart ffmpeg (output device changed its format, or the PC slept).
 pub fn spawn(out: ChildStdin, format: Format, source: Source, restart: Arc<AtomicBool>) {
     let started = thread::Builder::new().name("audio".into()).spawn(move || match source {
         Source::System => crate::audio_device::run(out, format, &restart),
-        Source::Apps(apps) => crate::audio_apps::run(out, apps),
+        Source::Apps(apps) => crate::audio_apps::run(out, apps, &restart),
     });
     if let Err(e) = started {
         error!("could not start the audio thread: {e}");
@@ -108,6 +108,17 @@ impl Pacer {
     /// Frames that should have been written by now, by the wall clock.
     pub fn expected(&self) -> u64 {
         (self.start.elapsed().as_secs_f64() * self.format.rate as f64) as u64
+    }
+
+    /// The clock is far ahead of what was written: the PC slept (the clock runs on meanwhile). Catching up
+    /// would mean pushing hours of silence through ffmpeg; the capture starts over instead.
+    pub fn slept(&self) -> bool {
+        let gap = self.expected().saturating_sub(self.written);
+        let slept = gap > self.format.rate as u64 * 60;
+        if slept {
+            info!("the PC was asleep, restarting capture");
+        }
+        slept
     }
 
     pub fn write(&mut self, data: &[u8], frames: u64) -> io::Result<()> {

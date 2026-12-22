@@ -44,6 +44,20 @@ pub fn log_path() -> PathBuf {
     get().exe_dir.join("yank.log")
 }
 
+/// Quit: let a clip that is being saved (or a screenshot) finish first. It only takes a second or two; without
+/// this, Quit right after saving cut the clip short.
+pub fn finish_saving() {
+    let app = get();
+    let busy = || app.saving.load(Ordering::SeqCst) || app.shooting.load(Ordering::SeqCst);
+    if busy() {
+        info!("finishing the clip before quitting");
+    }
+    let started = std::time::Instant::now();
+    while busy() && started.elapsed() < Duration::from_secs(60) {
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Hotkey / tray: save the buffer as a clip (on its own thread).
 pub fn save_clip() {
     let app = get();
@@ -90,7 +104,9 @@ pub fn take_screenshot() {
             std::fs::create_dir_all(&dir)
                 .map_err(|e| format!("can't create {}: {e}", dir.display()))?;
             let path = save::unique_path(&dir, &cfg.screenshots.format);
-            screenshot::encode(&img, &path, cfg.screenshots.format == "jpg")?;
+            screenshot::encode(&img, &path, cfg.screenshots.format == "jpg").inspect_err(|_| {
+                let _ = std::fs::remove_file(&path);
+            })?;
             Ok((path, img.width, img.height))
         });
         match result {

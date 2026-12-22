@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 pub const DEFAULT_TOML: &str = r##"# Yank config.
 #
-# Saved changes apply on their own within a second (auto_reload below).
+# Saved changes apply on their own within a second or two (auto_reload below).
 # Looks, hotkeys and folders change on the spot; only [recording] and
 # [audio] changes restart recording (which can empty the replay buffer).
 # Delete this file to get the defaults back.
@@ -47,7 +47,8 @@ draw_mouse = true
 # Changing this doesn't restart recording.
 buffer_seconds = 120
 
-# Video encoder: h264_amf, hevc_amf, av1_amf, h264_nvenc, hevc_nvenc, libx264...
+# Video encoder: h264_amf, hevc_amf, h264_nvenc, hevc_nvenc, libx264...
+# (Not AV1: the stream Yank keeps in RAM can't carry it.)
 encoder = "h264_amf"
 bitrate = "20M"
 
@@ -870,6 +871,10 @@ impl Config {
         if r.encoder.trim().is_empty() {
             return Err("[recording] encoder can't be empty".into());
         }
+        // ffmpeg writes AV1 into MPEG-TS without complaint, but as unknown data: every clip would have no picture.
+        if r.encoder.to_lowercase().contains("av1") {
+            return Err("[recording] encoder: AV1 doesn't work with the replay buffer, use h264_... or hevc_...".into());
+        }
 
         if !matches!(self.audio.mode.as_str(), "system" | "apps" | "off") {
             return Err("[audio] mode must be \"system\", \"apps\" or \"off\"".into());
@@ -997,4 +1002,27 @@ fn corner_ok(section: &str, text: &str) -> Result<(), String> {
             "[{section}] position \"{text}\" isn't a corner: use \"top left\", \"top right\", \"bottom right\" or \"bottom left\" (or 1-4)"
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_file_is_the_defaults() {
+        let mut cfg: Config = toml::from_str(DEFAULT_TOML).unwrap();
+        cfg.normalize();
+        cfg.validate().unwrap();
+        assert!(!cfg.needs_restart(&Config::default()));
+        assert!(cfg.unknown.is_empty() && cfg.recording.unknown.is_empty() && cfg.fps.unknown.is_empty());
+    }
+
+    #[test]
+    fn av1_is_refused() {
+        let mut cfg = Config::default();
+        cfg.recording.encoder = "av1_amf".into();
+        assert!(cfg.validate().is_err());
+        cfg.recording.encoder = "hevc_amf".into();
+        assert!(cfg.validate().is_ok());
+    }
 }

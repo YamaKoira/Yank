@@ -40,7 +40,7 @@ pub fn save(cfg: &Config, replay: &Replay) -> Result<Saved, String> {
         info!("the clip jumps over {} interruption(s)", snap.joins());
     }
 
-    let full_err = match remux(cfg, &snap, &out, &["-map", "0"])? {
+    let full_err = match remux(cfg, &snap, &out, &["-map", "0"]) {
         Ok(()) => {
             return Ok(Saved {
                 path: out,
@@ -58,7 +58,7 @@ pub fn save(cfg: &Config, replay: &Replay) -> Result<Saved, String> {
         .map(|()| format!("raw stream kept as {}", raw.display()))
         .unwrap_or_else(|e| format!("couldn't keep the raw stream either: {e}"));
 
-    match remux(cfg, &snap, &out, &["-map", "0:v"])? {
+    match remux(cfg, &snap, &out, &["-map", "0:v"]) {
         Ok(()) => {
             warn!("audio couldn't be remuxed ({full_err}); saved video only, {kept}");
             Ok(Saved {
@@ -67,18 +67,17 @@ pub fn save(cfg: &Config, replay: &Replay) -> Result<Saved, String> {
                 video_only: true,
             })
         }
-        Err(e) => Err(format!("remux failed ({e}); {kept}")),
+        Err(e) => {
+            // Whatever ffmpeg made of it is no clip.
+            let _ = fs::remove_file(&out);
+            Err(format!("remux failed ({e}); {kept}"))
+        }
     }
 }
 
-/// ffmpeg -c copy from the snapshot (piped in) to `out`. Outer Err = ffmpeg
-/// didn't run, inner Err = ffmpeg failed (its error text).
-fn remux(
-    cfg: &Config,
-    snap: &Snapshot,
-    out: &Path,
-    map: &[&str],
-) -> Result<Result<(), String>, String> {
+/// ffmpeg -c copy from the snapshot (piped in) to `out`. Err = ffmpeg failed
+/// (its error text) or didn't run at all; the caller keeps the raw stream then.
+fn remux(cfg: &Config, snap: &Snapshot, out: &Path, map: &[&str]) -> Result<(), String> {
     let mut cmd = Command::new(&cfg.recording.ffmpeg);
     cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error", "-y"])
         // Probe deep enough to find the audio even if it starts late.
@@ -110,11 +109,12 @@ fn remux(
     })
     .map_err(|e| format!("ffmpeg: {e}"))?;
 
-    if output.status.success() && out.exists() {
-        Ok(Ok(()))
-    } else {
-        Ok(Err(String::from_utf8_lossy(&output.stderr).trim().to_string()))
+    let written = fs::metadata(out).is_ok_and(|m| m.len() > 0);
+    if output.status.success() && written {
+        return Ok(());
     }
+    let text = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Err(if text.is_empty() { format!("ffmpeg stopped ({})", output.status) } else { text })
 }
 
 fn write_raw(path: &Path, snap: &Snapshot) -> io::Result<()> {
@@ -140,5 +140,39 @@ pub fn unique_path(dir: &Path, ext: &str) -> PathBuf {
             return candidate;
         }
         n += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// One TS packet that starts a video keyframe.
+    fn keyframe() -> Vec<u8> {
+        let mut p = vec![0xFFu8; crate::ts::PACKET_SIZE];
+        p[..6].copy_from_slice(&[0x47, 0x41, 0x00, 0x30, 0x01, 0x40]);
+        p
+    }
+
+    #[test]
+    fn a_missing_ffmpeg_doesnt_lose_the_clip() {
+        let dir = std::env::temp_dir().join(format!("yank-save-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut cfg = Config::default();
+        cfg.clips.folder = dir.to_string_lossy().into_owned();
+        cfg.recording.ffmpeg = "no-such-ffmpeg".into();
+        let replay = Replay::new(Duration::from_secs(60));
+        assert!(save(&cfg, &replay).is_err(), "nothing recorded yet");
+        assert!(replay.push(&keyframe()));
+        replay.push(&keyframe());
+
+        let error = save(&cfg, &replay).err().unwrap();
+        assert!(error.contains("raw stream kept"), "{error}");
+        let files: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_eq!(files[0].extension().unwrap(), "ts");
+        assert_eq!(fs::metadata(&files[0]).unwrap().len(), 2 * crate::ts::PACKET_SIZE as u64);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

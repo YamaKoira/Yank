@@ -6,10 +6,11 @@
 //! audio waits in a short queue; every 10 ms the mixer adds up what's there
 //! and writes it, 50 ms behind the wall clock so late packets still make it.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::mem::size_of;
 use std::process::ChildStdin;
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,6 +34,13 @@ const RESCAN: Duration = Duration::from_secs(2);
 const LATENCY_MS: u64 = 50;
 /// A program's queue never holds more than this (it catches up instead).
 const MAX_QUEUE_MS: usize = 200;
+/// Sound that stays queued for this long is only delay (a hiccup's worth of late packets): it is skipped, down to
+/// KEEP_MS, so the program's sound doesn't trail the picture from then on.
+const TRIM_EVERY: Duration = Duration::from_secs(3);
+const TRIM_ABOVE_MS: usize = 40;
+const KEEP_MS: usize = 10;
+/// A program that couldn't be recorded (it was only just starting, say) is tried again this often.
+const RETRY: Duration = Duration::from_secs(10);
 /// WASAPI buffer: 200 ms (in 100 ns units).
 const BUFFER_100NS: i64 = 2_000_000;
 
@@ -122,6 +130,9 @@ struct AppSource {
     capture: IAudioCaptureClient,
     /// Interleaved f32 samples waiting to be mixed.
     queue: VecDeque<f32>,
+    /// The least that was left in the queue after mixing, since `spare_since`.
+    spare: usize,
+    spare_since: Instant,
 }
 
 impl AppSource {
@@ -159,6 +170,8 @@ impl AppSource {
                 client,
                 capture,
                 queue: VecDeque::new(),
+                spare: usize::MAX,
+                spare_since: Instant::now(),
             })
         }
     }
@@ -210,7 +223,25 @@ impl AppSource {
         for (m, s) in mix.iter_mut().zip(self.queue.drain(..n)) {
             *m += s;
         }
+
+        self.spare = self.spare.min(self.queue.len());
+        if self.spare_since.elapsed() >= TRIM_EVERY {
+            let skip = trim(self.spare);
+            self.queue.drain(..skip);
+            self.spare = usize::MAX;
+            self.spare_since = Instant::now();
+        }
     }
+}
+
+/// How many samples to skip when `spare` of them were never needed for a while. Whole frames only.
+fn trim(spare: usize) -> usize {
+    let channels = APP_FORMAT.channels as usize;
+    let samples = |ms: usize| APP_FORMAT.rate as usize * channels * ms / 1000;
+    if spare == usize::MAX || spare <= samples(TRIM_ABOVE_MS) {
+        return 0;
+    }
+    (spare - samples(KEEP_MS)) / channels * channels
 }
 
 impl Drop for AppSource {
@@ -221,7 +252,7 @@ impl Drop for AppSource {
     }
 }
 
-pub fn run(out: ChildStdin, apps: Vec<String>) {
+pub fn run(out: ChildStdin, apps: Vec<String>, restart: &AtomicBool) {
     com_init();
     let format = APP_FORMAT;
     let channels = format.channels as usize;
@@ -229,7 +260,7 @@ pub fn run(out: ChildStdin, apps: Vec<String>) {
 
     let mut pacer = Pacer::new(out, format);
     let mut sources: HashMap<u32, AppSource> = HashMap::new();
-    let mut failed: HashSet<u32> = HashSet::new();
+    let mut failed: HashMap<u32, Instant> = HashMap::new();
     let mut last_scan: Option<Instant> = None;
     let mut mix: Vec<f32> = Vec::new();
     let mut bytes: Vec<u8> = Vec::new();
@@ -239,6 +270,10 @@ pub fn run(out: ChildStdin, apps: Vec<String>) {
     loop {
         if last_scan.is_none_or(|t| t.elapsed() >= RESCAN) {
             last_scan = Some(Instant::now());
+            if pacer.slept() {
+                restart.store(true, Ordering::SeqCst);
+                return;
+            }
             let roots = procs::find_roots(&apps);
             let running = |pid: &u32| roots.iter().any(|(p, _)| p == pid);
 
@@ -249,20 +284,24 @@ pub fn run(out: ChildStdin, apps: Vec<String>) {
                 }
                 alive
             });
-            failed.retain(|pid| running(pid));
+            failed.retain(|pid, _| running(pid));
 
             for (pid, name) in &roots {
-                if sources.contains_key(pid) || failed.contains(pid) {
+                let last_try = failed.get(pid).copied();
+                if sources.contains_key(pid) || last_try.is_some_and(|t| t.elapsed() < RETRY) {
                     continue;
                 }
                 match AppSource::open(*pid, name) {
                     Ok(s) => {
                         info!("app audio: recording {name} ({pid})");
+                        failed.remove(pid);
                         sources.insert(*pid, s);
                     }
                     Err(e) => {
-                        warn!("app audio: can't record {name} ({pid}): {e}");
-                        failed.insert(*pid);
+                        if last_try.is_none() {
+                            warn!("app audio: can't record {name} ({pid}) yet: {e}");
+                        }
+                        failed.insert(*pid, Instant::now());
                     }
                 }
             }
@@ -295,5 +334,20 @@ pub fn run(out: ChildStdin, apps: Vec<String>) {
         }
 
         thread::sleep(TICK);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_lasting_delay_is_trimmed() {
+        let ms = |ms: usize| 48 * 2 * ms;
+        assert_eq!(trim(usize::MAX), 0);
+        assert_eq!(trim(ms(40)), 0);
+        assert_eq!(trim(ms(150)), ms(140));
+        // Never half a frame (that would swap left and right).
+        assert_eq!(trim(ms(100) + 1) % 2, 0);
     }
 }
