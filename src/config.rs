@@ -114,6 +114,13 @@ fps = "Ctrl+Shift+O"
 # Single quotes for Windows paths, e.g. 'D:\videos\Yank'
 # (or forward slashes: "D:/videos/Yank").
 folder = ""
+# Sort them into folders in there. Both on: "eldenring/2026-12".
+program_folders = false # one per program, like "eldenring" ("Desktop" if none)
+month_folders = false   # one per month, like "2026-12"
+# Start the file name with the program, like "eldenring_2026-12-24_18-00-00".
+# false = always "Yank_...". The program is the one on the recorded monitor,
+# or with mode = "apps" the one that was recorded.
+program_name = true
 # "mp4", "mkv" or "mov" (same video/audio inside, no re-encode).
 format = "mp4"
 
@@ -122,6 +129,10 @@ format = "mp4"
 [screenshots]
 # Empty = the clips folder.
 folder = ""
+# The same as in [clips]; here it's the program in the picture.
+program_folders = false
+month_folders = false
+program_name = true
 # "png" (lossless) or "jpg" (smaller).
 format = "png"
 # Also copy every screenshot to the clipboard.
@@ -312,6 +323,9 @@ pub struct Hotkeys {
 #[serde(default)]
 pub struct Clips {
     pub folder: String,
+    pub program_folders: bool,
+    pub month_folders: bool,
+    pub program_name: bool,
     pub format: String,
     #[serde(flatten)]
     pub unknown: Unknown,
@@ -321,6 +335,9 @@ pub struct Clips {
 #[serde(default)]
 pub struct Screenshots {
     pub folder: String,
+    pub program_folders: bool,
+    pub month_folders: bool,
+    pub program_name: bool,
     pub format: String,
     pub clipboard: bool,
     pub region_help: bool,
@@ -498,7 +515,14 @@ impl Default for Hotkeys {
 
 impl Default for Clips {
     fn default() -> Self {
-        Self { folder: String::new(), format: "mp4".into(), unknown: Unknown::new() }
+        Self {
+            folder: String::new(),
+            program_folders: false,
+            month_folders: false,
+            program_name: true,
+            format: "mp4".into(),
+            unknown: Unknown::new(),
+        }
     }
 }
 
@@ -507,6 +531,9 @@ impl Default for Screenshots {
         Self {
             folder: String::new(),
             format: "png".into(),
+            program_folders: false,
+            month_folders: false,
+            program_name: true,
             clipboard: true,
             region_help: true,
             preview: true,

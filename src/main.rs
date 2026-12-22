@@ -38,6 +38,7 @@ mod remote;
 mod save;
 mod screenshot;
 mod stitch;
+mod subject;
 mod toast;
 mod tray;
 mod trigger;

@@ -138,13 +138,32 @@ fn hotkeys(f: &mut Form) {
     }
 }
 
+/// How clips and screenshots are sorted.
+fn sorting(f: &mut Form, section: &str) {
+    let p = |key: &str| format!("{section}.{key}");
+    f.switch(&p("program_folders"), "A folder per program", "");
+    f.switch(&p("month_folders"), "A folder per month", "");
+    f.switch(&p("program_name"), "Program in the file name", "");
+    let on = |key: &str| f.store.bool(&p(key));
+    let example = format!(
+        "{}{}{}_2026-12-24_18-00-00.{}",
+        if on("program_folders") { "eldenring\\" } else { "" },
+        if on("month_folders") { "2026-12\\" } else { "" },
+        if on("program_name") { "eldenring" } else { "Yank" },
+        f.store.text(&p("format")),
+    );
+    f.ui.label(RichText::new(format!("Example: {example}")).small().color(theme::WEAK));
+}
+
 fn files(f: &mut Form) {
     f.card("Clips", |f| {
         f.folder("clips.folder", "Folder", "", "Videos\\Yank");
+        sorting(f, "clips");
         f.choice("clips.format", "Format", "", &[("mp4", "MP4"), ("mkv", "MKV"), ("mov", "MOV")]);
     });
     f.card("Screenshots", |f| {
         f.folder("screenshots.folder", "Folder", "", "same as clips");
+        sorting(f, "screenshots");
         f.choice("screenshots.format", "Format", "", &[("png", "PNG, lossless"), ("jpg", "JPG, smaller")]);
         f.switch("screenshots.clipboard", "Copy to the clipboard too", "");
         f.switch("screenshots.region_help", "Show the drawing keys", "The strip at the top of a region screenshot. Never in the picture.");

@@ -21,7 +21,8 @@ pub struct Saved {
     pub video_only: bool,
 }
 
-pub fn save(cfg: &Config, replay: &Replay) -> Result<Saved, String> {
+/// `of`: the program that was recorded.
+pub fn save(cfg: &Config, replay: &Replay, of: Option<&str>) -> Result<Saved, String> {
     let snap = replay
         .snapshot()
         .ok_or(if ui::waiting() {
@@ -30,9 +31,13 @@ pub fn save(cfg: &Config, replay: &Replay) -> Result<Saved, String> {
             "nothing recorded yet (capture still starting?)"
         })?;
 
-    let dir = cfg.output_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-    let out = unique_path(&dir, cfg.clips.format.as_str());
+    let c = &cfg.clips;
+    let sort = Sorting {
+        program_folders: c.program_folders,
+        month_folders: c.month_folders,
+        program_name: c.program_name,
+    };
+    let out = destination(&cfg.output_dir(), sort, of, &c.format)?;
 
     let (video_packets, audio_packets) = snap.packet_counts();
     info!(
@@ -127,11 +132,39 @@ fn write_raw(path: &Path, snap: &Snapshot) -> io::Result<()> {
     snap.write_to(&mut w)
 }
 
-/// dir\Yank_2026-12-19_15-30-02.ext, with _2, _3... if that's taken.
-pub fn unique_path(dir: &Path, ext: &str) -> PathBuf {
+/// How files are sorted: the switches [clips] and [screenshots] share.
+#[derive(Clone, Copy)]
+pub struct Sorting {
+    pub program_folders: bool,
+    pub month_folders: bool,
+    pub program_name: bool,
+}
+
+/// Where the next file goes, with its folders made. `of`: the program it's of.
+pub fn destination(base: &Path, sort: Sorting, of: Option<&str>, ext: &str) -> Result<PathBuf, String> {
+    let t = winapi::local_time();
+    let mut dir = base.to_path_buf();
+    if sort.program_folders {
+        dir.push(of.unwrap_or("Desktop"));
+    }
+    if sort.month_folders {
+        dir.push(format!("{:04}-{:02}", t.year, t.month));
+    }
+    if let Err(e) = fs::create_dir_all(&dir) {
+        // Better in the wrong place than not at all.
+        warn!("can't create {}: {e}", dir.display());
+        dir = base.to_path_buf();
+        fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    }
+    let name = of.filter(|_| sort.program_name).unwrap_or("Yank");
+    Ok(unique_path(&dir, name, ext))
+}
+
+/// dir\name_2026-12-19_15-30-02.ext, with _2, _3... if that's taken.
+fn unique_path(dir: &Path, name: &str, ext: &str) -> PathBuf {
     let t = winapi::local_time();
     let base = format!(
-        "Yank_{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
+        "{name}_{:04}-{:02}-{:02}_{:02}-{:02}-{:02}",
         t.year, t.month, t.day, t.hour, t.minute, t.second
     );
     let first = dir.join(format!("{base}.{ext}"));
@@ -151,6 +184,29 @@ pub fn unique_path(dir: &Path, ext: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_are_sorted() {
+        let base = std::env::temp_dir().join(format!("yank-sort-{}", std::process::id()));
+        let t = winapi::local_time();
+        let month = format!("{:04}-{:02}", t.year, t.month);
+        let place = |program_folders, month_folders, program_name, of| {
+            let sort = Sorting { program_folders, month_folders, program_name };
+            let p = destination(&base, sort, of, "mp4").unwrap();
+            assert!(p.parent().unwrap().is_dir());
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            let dir = p.parent().unwrap().strip_prefix(&base).unwrap().to_path_buf();
+            (dir, name.split('_').next().unwrap().to_string())
+        };
+        assert_eq!(place(false, false, false, Some("cs2")), (PathBuf::new(), "Yank".into()));
+        assert_eq!(place(true, true, true, Some("cs2")), (Path::new("cs2").join(&month), "cs2".into()));
+        assert_eq!(place(true, false, true, None), ("Desktop".into(), "Yank".into()));
+        assert_eq!(place(false, true, true, None), (month.into(), "Yank".into()));
+        // A file is in the way of the folder.
+        fs::write(base.join("game"), "").unwrap();
+        assert_eq!(place(true, false, true, Some("game")), (PathBuf::new(), "game".into()));
+        fs::remove_dir_all(&base).unwrap();
+    }
     use std::time::Duration;
 
     /// One TS packet that starts a video keyframe.
@@ -168,11 +224,11 @@ mod tests {
         cfg.clips.folder = dir.to_string_lossy().into_owned();
         cfg.recording.ffmpeg = "no-such-ffmpeg".into();
         let replay = Replay::new(Duration::from_secs(60));
-        assert!(save(&cfg, &replay).is_err(), "nothing recorded yet");
+        assert!(save(&cfg, &replay, None).is_err(), "nothing recorded yet");
         assert!(replay.push(&keyframe()));
         replay.push(&keyframe());
 
-        let error = save(&cfg, &replay).err().unwrap();
+        let error = save(&cfg, &replay, None).err().unwrap();
         assert!(error.contains("raw stream kept"), "{error}");
         let files: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
         assert_eq!(files.len(), 1, "{files:?}");

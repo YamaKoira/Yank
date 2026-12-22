@@ -3,20 +3,30 @@
 //! Looks at the process list every 2 s (names only, no program is opened
 //! or touched). Without a listed program there's no ffmpeg at all.
 
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::buffer::Replay;
 use crate::config::{self, Config};
-use crate::{procs, ui};
+use crate::{procs, subject, ui};
 
 const CHECK: Duration = Duration::from_secs(2);
 /// Keep recording this long after the last listed program is gone: some
 /// games close and start again on their own (launchers, updates).
 const LINGER: Duration = Duration::from_secs(6);
 
+/// The program the current (or last) recording is for.
+static FOR: Mutex<Option<String>> = Mutex::new(None);
+
 fn by_apps(cfg: &Config) -> bool {
     cfg.recording.mode == "apps"
+}
+
+/// mode = "apps": the program that's recorded, or was until a moment ago.
+pub fn recorded_for(cfg: &Config) -> Option<String> {
+    let name = FOR.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    name.filter(|_| by_apps(cfg)).and_then(|n| subject::clean(&n))
 }
 
 /// Wait until something should be recorded. Some(name) if it waited for a
@@ -36,6 +46,7 @@ pub fn wait(replay: &Replay) -> Option<String> {
             if let (true, Some(name)) = (waited, &found) {
                 info!("{name} is running: recording");
             }
+            *FOR.lock().unwrap_or_else(|e| e.into_inner()) = found.clone();
             return found;
         }
         if !waited {

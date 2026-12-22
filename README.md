@@ -9,6 +9,7 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 - Desktop audio (whatever your default speakers/headphones play) is captured by Yank itself with WASAPI loopback and piped into ffmpeg. No Stereo Mix needed. It follows the default device if you switch it (checked once a second), and records silence while nothing plays or there is no device yet.
 - Or, with `mode = "apps"` in `[audio]`, only the programs listed in `apps` (each with its child processes), mixed together. Needs Windows 10 2004 or newer.
 - When you press the hotkey (default **Alt+F10**), the buffer is piped into ffmpeg and remuxed (no re-encode, nothing temporary on disk) to `Videos\Yank\Yank_YYYY-MM-DD_HH-MM-SS.mp4` (`[clips]` sets the folder and mp4, mkv or mov). If remuxing ever fails, or ffmpeg can't be started, the raw stream is saved as `.ts` so the clip isn't lost. Quit waits for a clip that is still being saved.
+- Files are named after the program in them, like `eldenring_2026-12-24_18-00-00.mp4` (`program_name = false`: always `Yank_`). `program_folders` and `month_folders` sort them into folders: `eldenring\2026-12`. Clips and screenshots each have these three settings. Only the window list and process names are read for this, never the program itself.
 - `mode = "apps"` in `[recording]` records only while a program listed there (`apps`) is running: ffmpeg starts when it shows up and stops a few seconds after it closes. What it recorded can still be saved for `buffer_seconds` after that, then the RAM is freed. The default, `"always"`, records 24/7.
 - **PrintScreen** takes a screenshot of the recorded monitor (`[hotkeys]`, `""` turns one off). It's grabbed with Desktop Duplication, so fullscreen games work, and saved as PNG or JPEG by Windows' own encoder: no ffmpeg, instant. `[screenshots]` picks the folder (default: with the clips) and format, and whether it's also copied to the clipboard (`clipboard`, on by default).
 - **Ctrl+PrintScreen** takes a region screenshot: the screen freezes, left-drag a box on any monitor and let go (or press Enter for the whole monitor the mouse is on). Esc or the hotkey again cancels. Saved and copied like the others.
@@ -78,8 +79,9 @@ Tray menu > **Settings** opens `yank-settings.exe`: every option on a few pages,
 | `buffer.rs` | RAM ring buffer of keyframe-aligned chunks |
 | `stitch.rs` | joins recordings from before and after an interruption when saving |
 | `ts.rs` | the tiny bit of MPEG-TS parsing needed |
-| `save.rs` | pipe the buffer into ffmpeg, remux to the clip format |
+| `save.rs` | pipe the buffer into ffmpeg, remux to the clip format; file names and folders |
 | `screenshot.rs` | screenshot: Desktop Duplication grab, WIC PNG/JPEG encode |
+| `subject.rs` | which program a clip or screenshot is of, for its name and folder |
 | `region.rs` | region screenshot: freeze all monitors, drag a box |
 | `annotate.rs` | drawing on a region screenshot: pen, arrow, box, text, the help strip |
 | `clipboard.rs` | copy a screenshot to the clipboard |

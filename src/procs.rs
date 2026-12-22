@@ -41,7 +41,6 @@ fn list() -> Vec<Proc> {
 }
 
 /// Exe names by process id.
-#[allow(dead_code)] // yank-settings
 pub fn names() -> HashMap<u32, String> {
     list().into_iter().map(|p| (p.pid, p.name)).collect()
 }

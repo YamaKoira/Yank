@@ -13,7 +13,8 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::buffer::Replay;
 use crate::{
-    audio, autostart, capture, clipboard, config, guard, preview, region, save, screenshot, ui, winapi,
+    audio, autostart, capture, clipboard, config, guard, preview, region, save, screenshot, subject, trigger, ui,
+    winapi,
 };
 
 pub struct App {
@@ -69,7 +70,9 @@ pub fn save_clip() {
     }
     thread::spawn(move || {
         let cfg = config::current();
-        match save::save(&cfg, &app.replay) {
+        // Recording for a program: that one, even if it has just closed.
+        let of = trigger::recorded_for(&cfg).or_else(|| subject::on_monitor(cfg.recording.monitor));
+        match save::save(&cfg, &app.replay, of.as_deref()) {
             Ok(saved) => {
                 info!("saved {}", saved.path.display());
                 let name = saved
@@ -105,8 +108,9 @@ pub fn take_screenshot() {
         if preview_gone {
             thread::sleep(PREVIEW_GONE);
         }
-        let image = screenshot::capture(config::current().recording.monitor);
-        finish_screenshot(image);
+        let monitor = config::current().recording.monitor;
+        let of = subject::on_monitor(monitor);
+        finish_screenshot(screenshot::capture(monitor), of);
         get().shooting.store(false, Ordering::SeqCst);
     });
 }
@@ -138,16 +142,22 @@ pub fn take_region(from_menu: bool) {
         }
         let picked = region::pick(config::current().screenshots.region_help);
         SELECTING.store(false, Ordering::SeqCst);
-        if let Some(image) = picked.transpose() {
+        if let Some(picked) = picked.transpose() {
             get().shooting.store(true, Ordering::SeqCst);
-            finish_screenshot(image);
+            let (image, of) = match picked {
+                // The selection is gone: this is the window it was over.
+                Ok((image, middle)) => (Ok(image), subject::at(middle)),
+                Err(e) => (Err(e), None),
+            };
+            finish_screenshot(image, of);
             get().shooting.store(false, Ordering::SeqCst);
         }
     });
 }
 
-/// Copy a screenshot to the clipboard, save it and say so.
-fn finish_screenshot(image: Result<screenshot::Image, String>) {
+/// Copy a screenshot to the clipboard, save it and say so. `of`: the program
+/// that's in it.
+fn finish_screenshot(image: Result<screenshot::Image, String>, of: Option<String>) {
     audio::com_init(); // WIC is COM
     let cfg = config::current();
     let mut not_copied = None;
@@ -155,13 +165,16 @@ fn finish_screenshot(image: Result<screenshot::Image, String>) {
         if cfg.screenshots.clipboard {
             not_copied = clipboard::copy(&img, ui::main_window()).err();
         }
-        let dir = cfg.screenshot_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-        let path = save::unique_path(&dir, &cfg.screenshots.format);
+        let s = &cfg.screenshots;
+        let sort = save::Sorting {
+            program_folders: s.program_folders,
+            month_folders: s.month_folders,
+            program_name: s.program_name,
+        };
+        let path = save::destination(&cfg.screenshot_dir(), sort, of.as_deref(), &s.format)?;
         screenshot::encode(&img, &path, cfg.screenshots.format == "jpg").inspect_err(|_| {
             let _ = std::fs::remove_file(&path);
         })?;
-        let s = &cfg.screenshots;
         let thumb = s.preview.then(|| preview::thumbnail(&img, s.preview_size));
         Ok((path, img.width, img.height, thumb))
     });

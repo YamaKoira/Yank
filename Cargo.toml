@@ -1,6 +1,6 @@
 [package]
 name = "yank"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2021"
 default-run = "yank"
 description = "Yank a clip from the past: always-on replay recorder for Windows"

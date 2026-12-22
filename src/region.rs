@@ -115,9 +115,10 @@ pub fn cancel() -> bool {
         && unsafe { PostMessageW(HWND(raw as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok() }
 }
 
-/// Let the user pick a region. Ok(None) = cancelled. Blocks until then, so
+/// Let the user pick a region: the picture and its middle on the desktop.
+/// Ok(None) = cancelled. Blocks until then, so
 /// it needs a thread of its own.
-pub fn pick(help: bool) -> Result<Option<Image>, String> {
+pub fn pick(help: bool) -> Result<Option<(Image, POINT)>, String> {
     unsafe {
         // Real pixels on every monitor, whatever their scaling.
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -182,7 +183,10 @@ pub fn pick(help: bool) -> Result<Option<Image>, String> {
         let state = STATE.with(Cell::take);
         shown?;
 
-        Ok(state.and_then(|s| s.picked).map(|r| crop(shot.pixels(), w, r)))
+        Ok(state.and_then(|s| s.picked).map(|r| {
+            let middle = POINT { x: x + (r.left + r.right) / 2, y: y + (r.top + r.bottom) / 2 };
+            (crop(shot.pixels(), w, r), middle)
+        }))
     }
 }
 
