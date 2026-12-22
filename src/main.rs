@@ -21,6 +21,7 @@ mod audio_device;
 mod autostart;
 mod buffer;
 mod capture;
+mod cli;
 mod clipboard;
 mod config;
 mod dragout;
@@ -55,6 +56,10 @@ use std::time::Duration;
 use buffer::Replay;
 
 fn main() {
+    if let Some(code) = cli::run() {
+        std::process::exit(code);
+    }
+
     let exe_dir = exe_dir();
     logging::init(&exe_dir.join("yank.log"));
 

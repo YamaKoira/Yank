@@ -1,4 +1,6 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# cmd can trip over batch files with Unix line endings.
+*.bat text eol=crlf
 *.ico binary
 *.png binary

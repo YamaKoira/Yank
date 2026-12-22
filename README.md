@@ -1,6 +1,44 @@
 # Yank
 
-Yank a clip from the past. An always-on replay recorder for Windows (a lightweight stand-in for AMD ReLive's Instant Replay / GPU Screen Recorder's replay mode).
+Yank a clip from the past. A lightweight replay recorder and screenshot tool for Windows, for what you'd otherwise keep AMD ReLive and ShareX around for.
+
+- **Replay:** keeps the last couple of minutes of your screen in RAM. Press a key and it's a clip. Records all the time, or only while a program from your list runs.
+- **Screenshots:** the whole monitor, or a region you can draw on first. Saved, copied to the clipboard and shown small in a corner, ready to drag into a chat.
+- **FPS counter:** tiny text in a corner, nothing injected into games.
+- **Sorted:** files are named after the program in them, with a folder per program or month if you like.
+- Lives in the tray, no account, nothing online.
+
+| Default hotkey | |
+|---|---|
+| **Alt+F10** | save a clip |
+| **PrintScreen** | screenshot of the recorded monitor |
+| **Ctrl+PrintScreen** | region screenshot |
+| **Ctrl+Shift+O** | FPS counter on/off |
+
+## Needs
+
+- Windows 10 2004 or newer (made on LTSC IoT 21H2)
+- ffmpeg 6.1 or newer on PATH (or set its path in Settings > Recording)
+- [Rust](https://rustup.rs/) to build it
+- An AMD card with the default encoder; for NVIDIA or Intel pick another one in Settings > Recording
+
+## Install
+
+Run `install.bat`. It builds Yank, puts it in `%LOCALAPPDATA%\Programs\Yank`, adds it to the Start menu and starts it. It's only for your own Windows user, so it doesn't ask for administrator rights.
+
+If you ran Yank from `target\release` before, its `yank.toml` is copied along the first time.
+
+**Update:** get the new version and run `install.bat` again. It closes Yank (a clip that's being saved is finished first), replaces it and starts it again. What was in the replay buffer is lost. Your settings stay: if `yank.toml` is from an older version (any, back to 0.1), Yank adds the new options with their explanations and keeps the old file as `yank.old.toml`.
+
+**Uninstall:** `uninstall.bat`, or Yank in Windows' list of apps. It asks whether to delete your settings too. Clips and screenshots are never touched.
+
+**Without installing:** `build.bat`, then run `target\release\yank.exe`. Keep `yank-settings.exe` in the same folder.
+
+## Settings
+
+Tray icon > **Settings** has every option, with previews of the looks, a small screen to drag the notifications around on, hotkeys you set by pressing them, and lists of open programs to pick from. **Import settings** on the General page takes a `yank.toml` from another folder, of any version.
+
+It's a separate program (`yank-settings.exe`) that only edits `yank.toml`, so `yank.exe` stays light. You can also edit the file yourself (tray icon > **Open config file**); every option is explained in it. Saved changes apply within a second or two (`auto_reload`; **Reload config** in the tray does the same). Looks, hotkeys and folders change on the spot; most `[recording]` and `[audio]` changes restart the recording, which can empty the buffer.
 
 ## How it works
 
@@ -8,7 +46,7 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 - The encoded MPEG-TS stream goes to Yank over a pipe. Yank keeps the last `buffer_seconds` in RAM, cut at keyframes (one per second). Nothing is written to disk until you save, so it doesn't wear out the SSD.
 - Desktop audio (whatever your default speakers/headphones play) is captured by Yank itself with WASAPI loopback and piped into ffmpeg. No Stereo Mix needed. It follows the default device if you switch it (checked once a second), and records silence while nothing plays or there is no device yet.
 - Or, with `mode = "apps"` in `[audio]`, only the programs listed in `apps` (each with its child processes), mixed together. Needs Windows 10 2004 or newer.
-- When you press the hotkey (default **Alt+F10**), the buffer is piped into ffmpeg and remuxed (no re-encode, nothing temporary on disk) to `Videos\Yank\Yank_YYYY-MM-DD_HH-MM-SS.mp4` (`[clips]` sets the folder and mp4, mkv or mov). If remuxing ever fails, or ffmpeg can't be started, the raw stream is saved as `.ts` so the clip isn't lost. Quit waits for a clip that is still being saved.
+- When you press the hotkey (default **Alt+F10**), the buffer is piped into ffmpeg and remuxed (no re-encode, nothing temporary on disk) to `Videos\Yank` (`[clips]` sets the folder and mp4, mkv or mov). If remuxing ever fails, or ffmpeg can't be started, the raw stream is saved as `.ts` so the clip isn't lost. Quit waits for a clip that is still being saved.
 - Files are named after the program in them, like `eldenring_2026-12-24_18-00-00.mp4` (`program_name = false`: always `Yank_`). `program_folders` and `month_folders` sort them into folders: `eldenring\2026-12`. Clips and screenshots each have these three settings. Only the window list and process names are read for this, never the program itself.
 - `mode = "apps"` in `[recording]` records only while a program listed there (`apps`) is running: ffmpeg starts when it shows up and stops a few seconds after it closes. What it recorded can still be saved for `buffer_seconds` after that, then the RAM is freed. The default, `"always"`, records 24/7.
 - **PrintScreen** takes a screenshot of the recorded monitor (`[hotkeys]`, `""` turns one off). It's grabbed with Desktop Duplication, so fullscreen games work, and saved as PNG or JPEG by Windows' own encoder: no ffmpeg, instant. `[screenshots]` picks the folder (default: with the clips) and format, and whether it's also copied to the clipboard (`clipboard`, on by default).
@@ -30,23 +68,6 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 - `start_with_windows = true` adds Yank to your login programs (per-user Run key); `false` removes it again.
 - Only one Yank runs at a time.
 
-## Settings
-
-Tray menu > **Settings** opens `yank-settings.exe`: every option on a few pages, with previews of the looks, a small screen to drag the notifications around on, hotkeys you set by pressing them, and lists of open programs to pick from. It's a separate program that only edits `yank.toml` (your comments stay), so `yank.exe` stays as light as it was.
-
-**Updating:** put the new exes over the old ones. If `yank.toml` is from an older version (any, back to 0.1), Yank adds the new options with their explanations, keeps all your values and saves the old file as `yank.old.toml`. For a file from another folder there's **Import settings** on the General page.
-
-## Needs
-
-- Windows 10 (LTSC IoT 21H2 is the target)
-- ffmpeg 6.1 or newer on PATH (or set `ffmpeg` in `yank.toml`)
-
-## Use
-
-1. `build.bat`
-2. Run `target\release\yank.exe` once. It writes `yank.toml` next to itself. Keep `yank-settings.exe` in the same folder.
-3. Change things in **Settings** (tray menu), or edit `yank.toml` yourself (**Open config file**). Saved changes apply within a second or two (`auto_reload`; **Reload config** in the tray does the same). Looks, hotkeys and folders change on the spot; only `[recording]` and `[audio]` changes restart recording, which can empty the buffer.
-
 ## Source layout
 
 | File | What's in it |
@@ -64,6 +85,7 @@ Tray menu > **Settings** opens `yank-settings.exe`: every option on a few pages,
 | `overlay.rs` | the FPS counter window: which program is in front, the text, the flash |
 | `guard.rs` | `no_overlay`: is a program in front that Yank mustn't draw over |
 | `fps.rs` | frame counting from ETW (the "Yank-FPS" event session) |
+| `cli.rs` | `--quit` and `--shortcut`, for the install scripts |
 | `autostart.rs` | start with Windows (registry Run key) |
 | `config.rs` | `yank.toml` loading and defaults |
 | `upgrade.rs` | brings a `yank.toml` from an older version up to date, keeping its values |
@@ -100,3 +122,9 @@ Tray menu > **Settings** opens `yank-settings.exe`: every option on a few pages,
 | `store.rs` | the settings being edited, reading and saving `yank.toml` |
 | `platform.rs` | Windows: dialogs, open programs, pressed keys, talking to Yank |
 | `theme.rs` | colours and fonts |
+
+| Script | What it does |
+|---|---|
+| `build.bat` | builds both programs into `target\release` |
+| `install.bat` | builds and installs or updates (or installs ready-made exes lying next to it) |
+| `uninstall.bat` | removes it again |
