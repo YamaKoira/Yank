@@ -1,19 +1,21 @@
-//! Tray icon and its right-click menu.
+//! Tray icon (green = recording, red = not) and its right-click menu.
 
 use std::mem::size_of;
 
 use windows::core::{w, HSTRING};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, LoadIconW, PostMessageW,
-    SetForegroundWindow, TrackPopupMenu, IDI_APPLICATION, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, PostMessageW,
+    SetForegroundWindow, TrackPopupMenu, MF_GRAYED, MF_SEPARATOR, MF_STRING,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
 };
 
-use crate::ui::WM_TRAY;
+use crate::icon;
+use crate::ui::{self, WM_TRAY};
 
 pub enum Command {
     None,
@@ -35,6 +37,12 @@ const ID_CONFIG: usize = 6;
 const ID_SCREENSHOT: usize = 7;
 const ID_TITLE: usize = 100;
 
+/// Tooltip and menu title: says so when nothing is being recorded.
+fn title() -> String {
+    let state = if ui::recording() { "" } else { " (not recording)" };
+    format!("Yank {}{state}", env!("CARGO_PKG_VERSION"))
+}
+
 fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     let mut data = NOTIFYICONDATAW {
         cbSize: size_of::<NOTIFYICONDATAW>() as u32,
@@ -44,9 +52,8 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
         uCallbackMessage: WM_TRAY,
         ..Default::default()
     };
-    // Plain application icon until Yank has its own.
-    data.hIcon = unsafe { LoadIconW(HINSTANCE::default(), IDI_APPLICATION) }.unwrap_or_default();
-    let tip: Vec<u16> = format!("Yank {}", env!("CARGO_PKG_VERSION")).encode_utf16().collect();
+    data.hIcon = icon::tray(ui::recording());
+    let tip: Vec<u16> = title().encode_utf16().collect();
     let n = tip.len().min(data.szTip.len() - 1);
     data.szTip[..n].copy_from_slice(&tip[..n]);
     data
@@ -56,6 +63,14 @@ pub fn add(hwnd: HWND) {
     let data = icon_data(hwnd);
     if !unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool() {
         warn!("could not add the tray icon");
+    }
+}
+
+/// Recording started or stopped: new colour and tooltip.
+pub fn update(hwnd: HWND) {
+    let data = icon_data(hwnd);
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
     }
 }
 
@@ -72,7 +87,7 @@ pub fn menu(hwnd: HWND) -> Command {
         let Ok(menu) = CreatePopupMenu() else {
             return Command::None;
         };
-        let title = HSTRING::from(format!("Yank {}", env!("CARGO_PKG_VERSION")));
+        let title = HSTRING::from(title());
         let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, ID_TITLE, &title);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, ID_SAVE, w!("Save clip"));

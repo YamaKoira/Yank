@@ -145,6 +145,7 @@ struct Status {
 impl Status {
     fn video_flows(&mut self) {
         if let Some(t) = self.down_since.take() {
+            ui::set_recording(true);
             info!("recording ({:.1} s without video before this)", t.elapsed().as_secs_f64());
         }
         if std::mem::take(&mut self.failing) {
@@ -192,6 +193,7 @@ fn supervise(replay: &Replay) {
         replay.end_run();
         let had_video = status.down_since.is_none();
         status.down_since.get_or_insert_with(Instant::now);
+        ui::set_recording(false);
 
         let reason = match end {
             Ok(End::Restart) => {
@@ -234,6 +236,8 @@ fn supervise(replay: &Replay) {
 
         if !status.failing {
             status.failing = true;
+            // Heard even if a no_overlay program hides the notification.
+            winapi::beep(false);
             ui::alert(format!("Recording stopped\n{reason}\nRetrying..."));
         }
 

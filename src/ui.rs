@@ -3,7 +3,7 @@
 //! loop until Quit.
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
@@ -26,6 +26,8 @@ use crate::{app, config, guard, hotkey, overlay, toast, tray, winapi};
 pub const WM_TRAY: u32 = WM_APP + 1;
 /// A notification from another thread; lParam is a Box<Note>.
 const WM_NOTE: u32 = WM_APP + 2;
+/// Video started or stopped arriving (see recording()).
+const WM_RECORDING: u32 = WM_APP + 3;
 /// Checks yank.toml for saved changes (auto_reload).
 const RELOAD_TIMER: usize = 8;
 const RELOAD_CHECK_MS: u32 = 1000;
@@ -35,6 +37,8 @@ const HOTKEY_SCREENSHOT: i32 = 2;
 const HOTKEY_FPS: i32 = 3;
 
 static MAIN_HWND: AtomicUsize = AtomicUsize::new(0);
+/// Is video arriving right now?
+static RECORDING: AtomicBool = AtomicBool::new(false);
 /// Notifications sent before the window exists (e.g. ffmpeg missing).
 static PENDING: Mutex<Vec<Note>> = Mutex::new(Vec::new());
 
@@ -98,6 +102,25 @@ pub fn post(note: Note) {
     }
 }
 
+/// Is anything being recorded right now?
+pub fn recording() -> bool {
+    RECORDING.load(Ordering::SeqCst)
+}
+
+/// From capture.rs: colours the tray icon and the FPS counter.
+pub fn set_recording(on: bool) {
+    if RECORDING.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
+    // No window yet: tray::add reads the state itself.
+    let raw = MAIN_HWND.load(Ordering::SeqCst);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(raw as *mut _), WM_RECORDING, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 /// On the UI thread: pick how (and whether) to show it.
 fn show_note(note: Note) {
     let cfg = config::current();
@@ -116,6 +139,12 @@ fn show_note(note: Note) {
                 toast::show(Kind::Full, &text);
             }
         }
+        // Recording is down: the clip only has what came before.
+        Note::Clip { details } if !recording() => saved(
+            false,
+            &format!("{details}\nNot recording right now!"),
+            "Clip saved, not recording!",
+        ),
         Note::Clip { details } => saved(false, &details, "Clip saved"),
         Note::Screenshot { details } => saved(true, &details, "Screenshot saved"),
     }
@@ -341,6 +370,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 WM_LBUTTONDBLCLK => app::open_clips_folder(),
                 _ => {}
             }
+            LRESULT(0)
+        }
+        WM_RECORDING => {
+            tray::update(hwnd);
+            overlay::recording_changed();
             LRESULT(0)
         }
         WM_NOTE => {

@@ -1,6 +1,6 @@
 [package]
 name = "yank"
-version = "0.6.3"
+version = "0.6.4"
 edition = "2021"
 description = "Yank a clip from the past: always-on replay recorder for Windows"
 license = "MIT"

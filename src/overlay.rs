@@ -237,6 +237,13 @@ pub fn flash(screenshot: bool) -> bool {
     true
 }
 
+/// Recording started or stopped: change the colour right away.
+pub fn recording_changed() {
+    if with(|s| s.hwnd.is_some()).unwrap_or(false) {
+        draw();
+    }
+}
+
 /// How far into the flash we are: 0..1 colour, None when it's over.
 fn flash_now() -> Option<FlashNow> {
     let (look, started) = with(|s| s.flash).flatten()?;
@@ -276,7 +283,12 @@ fn hide() {
 fn draw() {
     let cfg = config::current();
     let f = &cfg.fps;
-    let Ok(look) = f.look() else { return };
+    let Ok(mut look) = f.look() else { return };
+    if !ui::recording() {
+        if let Ok(Some(color)) = f.not_recording() {
+            look.color = color;
+        }
+    }
     let Some((existing, instance, text, fg)) = with(|s| (s.hwnd, s.instance, s.text.clone(), s.fg)) else {
         return;
     };

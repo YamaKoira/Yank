@@ -24,6 +24,7 @@ mod config;
 mod fps;
 mod guard;
 mod hotkey;
+mod icon;
 mod overlay;
 mod panel;
 mod procs;

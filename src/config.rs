@@ -193,6 +193,8 @@ position = "top left"
 
 size = 16
 color = "white"
+# Text colour while Yank isn't recording ("" = no change).
+not_recording_color = "orange"
 opacity = 100
 # Box behind the text (false = just the text with a thin shadow).
 background = false
@@ -337,6 +339,7 @@ pub struct Fps {
     pub position: String,
     pub size: u32,
     pub color: String,
+    pub not_recording_color: String,
     pub opacity: u32,
     pub background: bool,
     pub background_color: String,
@@ -503,6 +506,7 @@ impl Default for Fps {
             position: "top left".into(),
             size: 16,
             color: "white".into(),
+            not_recording_color: "orange".into(),
             opacity: 100,
             background: false,
             background_color: "black".into(),
@@ -642,6 +646,17 @@ impl Fps {
             self.radius,
             true,
         )
+    }
+
+    /// Text colour while nothing is being recorded (None = no change).
+    pub fn not_recording(&self) -> Result<Option<Rgb>, String> {
+        let v = self.not_recording_color.trim();
+        if v.is_empty() {
+            return Ok(None);
+        }
+        parse_color(v).map(Some).ok_or_else(|| {
+            format!("[fps] not_recording_color \"{v}\": use a colour name, \"#RRGGBB\" or \"\"")
+        })
     }
 
     /// The counter text for one sample, e.g. "144fps 7ms".
@@ -921,6 +936,7 @@ impl Config {
         }
         corner_ok("fps", &f.position)?;
         f.look()?;
+        f.not_recording()?;
         Ok(())
     }
 
