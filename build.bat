@@ -7,5 +7,5 @@ if errorlevel 1 (
     exit /b 1
 )
 echo.
-echo Built target\release\yank.exe
+echo Built target\release\yank.exe and yank-settings.exe (keep them together)
 pause

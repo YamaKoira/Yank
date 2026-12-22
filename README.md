@@ -17,8 +17,8 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 - **FPS counter** (`[fps]` in `yank.toml`): tiny text like `144fps 7ms` in a corner, toggled with **Ctrl+Shift+O**. `counter` picks what it shows and in which order (`"fps"`, `"ms"`, `"fps ms"`, `"ms fps"`). Frames are counted from Windows' own frame events (ETW: DXGI, D3D9 and DxgKrnl, like PresentMon), so nothing is injected into games and DX9/11/12, Vulkan and OpenGL all count. By default it only shows for the programs in `apps` (and what they start, so `"steam"` covers Steam games); `mode = "auto"` shows it for anything in front that draws frames. Colour, corner, size, opacity, a background box (its own colour and opacity), padding and rounded corners are configurable. It shows in clips too. Needs admin or the *Performance Log Users* group (see the comments in `yank.toml`). The event session only runs while a listed program is in front (stops 10 s after), and the counter window only exists while it's on screen. Not visible over games in exclusive fullscreen.
 - If recording stops (ffmpeg missing or crashing), a notification says so (with the Windows error sound, so you hear it in `no_overlay` games too), and another when it's back. Saving a clip while it's down says so as well.
 - If ffmpeg dies, or its video stops while it keeps running (Windows takes the screen capture away on some fullscreen switches, UAC prompts and the lock screen), Yank restarts it on its own. What was recorded before stays in the buffer: the clip just jumps over the interruption (Windows doesn't let anything record the UAC prompt or lock screen itself). If the screen resolution changed in between, the clip starts after the change. Everything goes to `yank.log` next to the exe.
-- Runs in the tray, no console window. The icon is a black lens: green while recording, red when recording is down, violet while waiting for a listed program (`mode = "apps"`). The FPS counter's text also turns orange while nothing is recorded (`not_recording_color` in `[fps]`). Right-click the icon: Save clip, Take screenshot, Take region screenshot, Open clips folder, Open config, Open log, Reload config, Quit. Double-click opens the clips folder.
-- Notifications (`[notification]`): a fading box in a corner. `position` is the corner for all of them; `clip_position`, `screenshot_position` and `preview_position` (the small picture) move one kind somewhere else. For saved clips and screenshots `style` picks the look:
+- Runs in the tray, no console window. The icon is a black lens: green while recording, red when recording is down, violet while waiting for a listed program (`mode = "apps"`). The FPS counter's text also turns orange while nothing is recorded (`not_recording_color` in `[fps]`). Right-click the icon: Save clip, Take screenshot, Take region screenshot, Open clips folder, Settings, Open config file, Open log, Reload config, Quit. Double-click opens the clips folder.
+- Notifications (`[notification]`): a fading box in a corner. `position` is the corner for all of them; `clip_position`, `screenshot_position` and `preview_position` (the small picture) move one kind somewhere else. They show up on the monitor with the active window, or always on the same one (`monitor`). For saved clips and screenshots `style` picks the look:
   - `"full"`: "Clip saved (120 s)" and the file name
   - `"minimal"`: one short line like the counter ("Clip saved", "Screenshot saved"), with its own look in `[notification.minimal]`
   - `"flash"`: no notification, the FPS counter flashes a colour (red for clips, white for screenshots by default; whole box or just an outline, `[notification.flash]`). Falls back to minimal when the counter isn't on screen.
@@ -29,6 +29,12 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 - `start_with_windows = true` adds Yank to your login programs (per-user Run key); `false` removes it again.
 - Only one Yank runs at a time.
 
+## Settings
+
+Tray menu > **Settings** opens `yank-settings.exe`: every option on a few pages, with previews of the looks, a small screen to drag the notifications around on, hotkeys you set by pressing them, and lists of open programs to pick from. It's a separate program that only edits `yank.toml` (your comments stay), so `yank.exe` stays as light as it was.
+
+**Updating:** put the new exes over the old ones. If `yank.toml` is from an older version (any, back to 0.1), Yank adds the new options with their explanations, keeps all your values and saves the old file as `yank.old.toml`. For a file from another folder there's **Import settings** on the General page.
+
 ## Needs
 
 - Windows 10 (LTSC IoT 21H2 is the target)
@@ -37,8 +43,8 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 ## Use
 
 1. `build.bat`
-2. Run `target\release\yank.exe` once. It writes `yank.toml` next to itself.
-3. Edit `yank.toml` if you want (tray menu > Open config). Saved changes apply within a second or two (`auto_reload`; **Reload config** in the tray does the same). Looks, hotkeys and folders change on the spot; only `[recording]` and `[audio]` changes restart recording, which can empty the buffer.
+2. Run `target\release\yank.exe` once. It writes `yank.toml` next to itself. Keep `yank-settings.exe` in the same folder.
+3. Change things in **Settings** (tray menu), or edit `yank.toml` yourself (**Open config file**). Saved changes apply within a second or two (`auto_reload`; **Reload config** in the tray does the same). Looks, hotkeys and folders change on the spot; only `[recording]` and `[audio]` changes restart recording, which can empty the buffer.
 
 ## Source layout
 
@@ -59,6 +65,9 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 | `fps.rs` | frame counting from ETW (the "Yank-FPS" event session) |
 | `autostart.rs` | start with Windows (registry Run key) |
 | `config.rs` | `yank.toml` loading and defaults |
+| `upgrade.rs` | brings a `yank.toml` from an older version up to date, keeping its values |
+| `remote.rs` | what yank-settings can ask a running Yank to do |
+| `monitors.rs` | the monitors, in the order ffmpeg numbers them |
 | `capture.rs` | ffmpeg command line, runs and restarts it |
 | `trigger.rs` | `mode = "apps"`: is a listed program running, wait for one |
 | `watch.rs` | notices when ffmpeg stops delivering video |
@@ -77,3 +86,15 @@ Yank a clip from the past. An always-on replay recorder for Windows (a lightweig
 | `hotkey.rs` | hotkey string parsing |
 | `winapi.rs` | the few Win32 calls, hand-declared (time, beep, clock) |
 | `logging.rs` | console + `yank.log` |
+
+`settings/` is yank-settings (egui). It shares `config.rs`, `upgrade.rs`, `hotkey.rs`, `procs.rs`, `monitors.rs` and `remote.rs` with Yank:
+
+| File | What's in it |
+|---|---|
+| `main.rs` | the window: page list, General page, save bar, importing |
+| `pages.rs` | which settings are on which page |
+| `widgets.rs` | one control per kind of setting (switch, colour, corner, hotkey, program list...) |
+| `preview.rs` | how notifications and the counter will look, and the screen to drag them on |
+| `store.rs` | the settings being edited, reading and saving `yank.toml` |
+| `platform.rs` | Windows: dialogs, open programs, pressed keys, talking to Yank |
+| `theme.rs` | colours and fonts |

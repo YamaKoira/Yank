@@ -209,6 +209,13 @@ pub fn open_log() {
 
 /// yank.toml in its default program, or Notepad if .toml has none.
 /// Recreates the file with defaults if it was deleted.
+/// The settings window (yank-settings.exe, next to yank.exe).
+pub fn open_settings() {
+    if !open(&get().exe_dir.join("yank-settings.exe")) {
+        ui::alert("Can't open the settings\nyank-settings.exe isn't next to yank.exe".into());
+    }
+}
+
 pub fn open_config() {
     let path = config_path();
     if !path.exists() {

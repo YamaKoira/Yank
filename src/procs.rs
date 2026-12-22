@@ -40,6 +40,12 @@ fn list() -> Vec<Proc> {
     out
 }
 
+/// Exe names by process id.
+#[allow(dead_code)] // yank-settings
+pub fn names() -> HashMap<u32, String> {
+    list().into_iter().map(|p| (p.pid, p.name)).collect()
+}
+
 /// "Discord.exe", "discord.exe" and "discord" all match Discord.exe.
 fn matches(exe: &str, wanted: &str) -> bool {
     let exe = exe.to_lowercase();

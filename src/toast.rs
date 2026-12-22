@@ -12,17 +12,18 @@
 //! to some anti-cheats, so it's created per notification and destroyed
 //! after the fade.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 use windows::core::w;
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, KillTimer, SetTimer, WM_TIMER,
 };
 
 use crate::config::{Corner, Slot};
-use crate::{config, guard, overlay, panel, preview};
+use crate::{config, guard, monitors, overlay, panel, preview};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -144,12 +145,34 @@ pub fn show(kind: Kind, slot: Slot, text: &str) {
     }
 }
 
+/// The monitor from [notification] monitor, if it's set and connected.
+fn fixed_monitor() -> Option<(HMONITOR, RECT, RECT)> {
+    thread_local! {
+        /// (number, looked up when, monitor): asking Windows for the list on
+        /// every animation frame would be a waste.
+        static FOUND: Cell<Option<(u32, Instant, Option<HMONITOR>)>> = const { Cell::new(None) };
+    }
+    let number = config::current().notification.fixed_monitor()?;
+    let known = FOUND.with(Cell::get).filter(|(n, at, _)| *n == number && at.elapsed().as_secs() < 10);
+    let handle = match known {
+        Some((_, _, handle)) => handle,
+        None => {
+            let handle = monitors::list().get(number as usize).map(|m| m.handle);
+            FOUND.with(|f| f.set(Some((number, Instant::now(), handle))));
+            handle
+        }
+    };
+    panel::monitor_info(handle?)
+}
+
 /// Where a w x h notification goes right now: that corner of the work area
-/// of the monitor you're looking at, or next to the FPS counter if that's
+/// of the monitor you're looking at (or the one they're locked to), or next to the FPS counter if that's
 /// in the same corner.
 pub fn place(corner: Corner, kind: Kind, w: i32, h: i32) -> Option<(i32, i32)> {
-    let (fg, _) = guard::foreground();
-    let (monitor, _, work) = panel::monitor_of(fg)?;
+    let (monitor, _, work) = fixed_monitor().or_else(|| {
+        let (fg, _) = guard::foreground();
+        panel::monitor_of(fg)
+    })?;
     if let Some(c) = panel::counter().filter(|c| c.corner == corner && c.monitor == monitor) {
         let r = c.rect;
         return Some(match kind {

@@ -1,13 +1,28 @@
 [package]
 name = "yank"
-version = "0.7.3"
+version = "0.8.0"
 edition = "2021"
+default-run = "yank"
 description = "Yank a clip from the past: always-on replay recorder for Windows"
 license = "MIT"
+
+[[bin]]
+name = "yank"
+path = "src/main.rs"
+
+# The settings window: a program of its own, so nothing of it (egui) is in
+# yank.exe, which runs all day.
+[[bin]]
+name = "yank-settings"
+path = "settings/main.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+# Changes yank.toml without losing its comments.
+toml_edit = "0.22"
+# Only used by yank-settings.
+eframe = { version = "0.36", default-features = false, features = ["default_fonts", "glow"] }
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Media_Audio",
@@ -35,6 +50,7 @@ windows = { version = "0.58", features = [
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
     "implement",
 ] }
@@ -44,6 +60,10 @@ windows-core = "0.58"
 [build-dependencies]
 # Puts the icon into yank.exe (build.rs), nothing at runtime.
 winresource = "0.1"
+
+# egui is slow unoptimised, also in development builds.
+[profile.dev.package."*"]
+opt-level = 2
 
 [profile.release]
 opt-level = 3

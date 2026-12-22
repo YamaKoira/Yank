@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::config::Slot;
 use crate::preview::Preview;
 use crate::toast::Kind;
-use crate::{app, config, guard, hotkey, overlay, preview, toast, tray, winapi};
+use crate::{app, config, guard, hotkey, overlay, preview, remote, toast, tray, winapi};
 
 /// Tray icon callback.
 pub const WM_TRAY: u32 = WM_APP + 1;
@@ -33,6 +33,9 @@ const WM_NOTE: u32 = WM_APP + 2;
 const WM_RECORDING: u32 = WM_APP + 3;
 /// Checks yank.toml for saved changes (auto_reload).
 const RELOAD_TIMER: usize = 8;
+/// yank-settings is choosing a hotkey; if it goes away, take them back anyway.
+const PAUSE_TIMER: usize = 77;
+const PAUSE_MS: u32 = 15_000;
 const RELOAD_CHECK_MS: u32 = 1000;
 /// Tries to add the tray icon again until it's there.
 const TRAY_TIMER: usize = 9;
@@ -219,7 +222,7 @@ pub fn run() {
         let class = WNDCLASSW {
             lpfnWndProc: Some(wndproc),
             hInstance: instance,
-            lpszClassName: w!("YankMain"),
+            lpszClassName: remote::MAIN_CLASS,
             ..Default::default()
         };
         RegisterClassW(&class);
@@ -227,7 +230,7 @@ pub fn run() {
         // Never shown: it's only here to receive messages.
         let hwnd = match CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("YankMain"),
+            remote::MAIN_CLASS,
             w!("Yank"),
             WS_OVERLAPPED,
             0,
@@ -251,6 +254,11 @@ pub fn run() {
         TASKBAR_CREATED.with(|c| c.set(taskbar_created));
         // Run as admin (for the FPS counter), Explorer's message wouldn't get through on its own.
         let _ = ChangeWindowMessageFilterEx(hwnd, taskbar_created, MSGFLT_ALLOW, None);
+
+        // From yank-settings.
+        for msg in [remote::WM_RELOAD, remote::WM_PAUSE_HOTKEYS] {
+            let _ = ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, None);
+        }
 
         toast::init(instance);
         preview::init(instance);
@@ -349,6 +357,23 @@ fn register_one(hwnd: HWND, id: i32, text: &str, fallback: &str) {
     }
 }
 
+/// Let go of all hotkeys, until resumed or for PAUSE_MS.
+fn pause_hotkeys(hwnd: HWND) {
+    unsafe {
+        for id in [HOTKEY_SAVE, HOTKEY_SCREENSHOT, HOTKEY_REGION, HOTKEY_FPS] {
+            let _ = UnregisterHotKey(hwnd, id);
+        }
+        SetTimer(hwnd, PAUSE_TIMER, PAUSE_MS, None);
+    }
+}
+
+fn resume_hotkeys(hwnd: HWND) {
+    // Fails if they weren't paused: nothing to do then.
+    if unsafe { KillTimer(hwnd, PAUSE_TIMER) }.is_ok() {
+        register_hotkeys(hwnd);
+    }
+}
+
 fn config_mtime() -> Option<SystemTime> {
     std::fs::metadata(app::config_path()).and_then(|m| m.modified()).ok()
 }
@@ -424,6 +449,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             check_config_changed(hwnd);
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == PAUSE_TIMER => {
+            resume_hotkeys(hwnd);
+            LRESULT(0)
+        }
+        remote::WM_PAUSE_HOTKEYS => {
+            if wparam.0 != 0 {
+                pause_hotkeys(hwnd);
+            } else {
+                resume_hotkeys(hwnd);
+            }
+            LRESULT(0)
+        }
+        remote::WM_RELOAD => {
+            reload(hwnd);
+            LRESULT(0)
+        }
         WM_TRAY => {
             match (lparam.0 & 0xFFFF) as u32 {
                 WM_RBUTTONUP | WM_CONTEXTMENU => match tray::menu(hwnd) {
@@ -431,6 +472,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     tray::Command::Screenshot => app::take_screenshot(),
                     tray::Command::Region => app::take_region(true),
                     tray::Command::OpenFolder => app::open_clips_folder(),
+                    tray::Command::Settings => app::open_settings(),
                     tray::Command::OpenConfig => app::open_config(),
                     tray::Command::OpenLog => app::open_log(),
                     tray::Command::Reload => reload(hwnd),

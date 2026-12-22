@@ -12,7 +12,9 @@ pub const DEFAULT_TOML: &str = r##"# Yank config.
 # Saved changes apply on their own within a second or two (auto_reload below).
 # Looks, hotkeys and folders change on the spot; only [recording] and
 # [audio] changes restart recording (which can empty the replay buffer).
-# Delete this file to get the defaults back.
+# Easier: right-click the tray icon > Settings changes this file for you.
+# Delete this file to get the defaults back. After an update Yank adds the
+# new options here by itself and keeps yours (the old file: yank.old.toml).
 #
 # Colours: "white", "black", "red", "green", "yellow", "cyan", "blue",
 # "orange", "magenta", or "#RRGGBB".
@@ -157,6 +159,10 @@ clip_position = ""
 screenshot_position = ""
 # The small picture after a screenshot.
 preview_position = ""
+# Which monitor they show up on: "active" = the one with the active window,
+# or always the same one: 0 = main screen, 1, 2... (numbered like monitor in
+# [recording]). If that one isn't connected, "active" is used.
+monitor = "active"
 # Short sound when a clip or screenshot is saved but nothing can be shown
 # (style = "off", or a no_overlay program is in front).
 beep = false
@@ -337,6 +343,8 @@ pub struct Notification {
     pub screenshot_position: String,
     #[serde(deserialize_with = "string_or_number")]
     pub preview_position: String,
+    #[serde(deserialize_with = "string_or_number")]
+    pub monitor: String,
     pub beep: bool,
     pub size: u32,
     pub color: String,
@@ -517,6 +525,7 @@ impl Default for Notification {
             clip_position: String::new(),
             screenshot_position: String::new(),
             preview_position: String::new(),
+            monitor: "active".into(),
             beep: false,
             size: 18,
             color: "white".into(),
@@ -770,6 +779,11 @@ impl Notification {
             .unwrap_or(Corner::BottomRight)
     }
 
+    /// The monitor notifications are locked to; None = the active one.
+    pub fn fixed_monitor(&self) -> Option<u32> {
+        self.monitor.trim().parse().ok()
+    }
+
     pub fn full_look(&self) -> Result<Look, String> {
         look(
             "notification",
@@ -843,7 +857,7 @@ fn string_or_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D:
         toml::Value::String(s) => Ok(s),
         toml::Value::Integer(n) => Ok(n.to_string()),
         other => Err(serde::de::Error::custom(format!(
-            "expected a corner name or 1-4, got {other}"
+            "expected a name or a number, got {other}"
         ))),
     }
 }
@@ -867,7 +881,7 @@ impl Corner {
 }
 
 /// "top left", "Top-Right", "3"...
-fn parse_corner(text: &str) -> Option<Corner> {
+pub fn parse_corner(text: &str) -> Option<Corner> {
     let p = text.trim().to_lowercase().replace(['-', '_'], " ");
     Some(match p.split_whitespace().collect::<Vec<_>>().join(" ").as_str() {
         "top left" | "1" => Corner::TopLeft,
@@ -901,12 +915,24 @@ pub fn load(path: &Path) -> Result<Config, String> {
     }
     let text = fs::read_to_string(path)
         .map_err(|e| format!("can't read {}: {e}", path.display()))?;
-    let mut cfg: Config =
-        toml::from_str(&text).map_err(|e| format!("yank.toml is not valid: {e}"))?;
-    cfg.normalize();
+    let cfg = parse(&text)?;
     cfg.warn_unknown(path);
+    Ok(cfg)
+}
+
+/// Read and check the text of a yank.toml.
+pub fn parse(text: &str) -> Result<Config, String> {
+    let mut cfg = check_types(text)?;
+    cfg.normalize();
     cfg.validate()?;
     Ok(cfg)
+}
+
+/// Only whether each setting is the right kind of value.
+pub fn check_types(text: &str) -> Result<Config, String> {
+    // Notepad may put an invisible mark at the start of the file.
+    let text = text.trim_start_matches('\u{feff}');
+    toml::from_str(text).map_err(|e| format!("yank.toml is not valid: {e}"))
 }
 
 impl Config {
@@ -1021,6 +1047,12 @@ impl Config {
             if !text.trim().is_empty() {
                 corner_ok("notification", key, text)?;
             }
+        }
+        if n.fixed_monitor().is_none() && !n.monitor.trim().eq_ignore_ascii_case("active") {
+            return Err(format!(
+                "[notification] monitor \"{}\": use \"active\" or a number (0 = main screen)",
+                n.monitor
+            ));
         }
         n.full_look()?;
         n.minimal_look()?;
@@ -1148,6 +1180,9 @@ mod tests {
         assert_eq!(n.corner(Slot::Message), Corner::TopLeft);
         assert_eq!(n.corner(Slot::Clip), Corner::TopLeft);
         assert_eq!(n.corner(Slot::Preview), Corner::BottomRight);
+        assert_eq!(n.fixed_monitor(), None);
+        assert_eq!(parse("[notification]\nmonitor = 1").unwrap().notification.fixed_monitor(), Some(1));
+        assert!(parse("[notification]\nmonitor = \"left\"").is_err());
         cfg.notification.clip_position = "middle".into();
         assert!(cfg.validate().unwrap_err().contains("clip_position"));
     }

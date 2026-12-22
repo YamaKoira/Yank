@@ -24,6 +24,7 @@ pub enum Command {
     Screenshot,
     Region,
     OpenFolder,
+    Settings,
     OpenConfig,
     OpenLog,
     Reload,
@@ -38,6 +39,7 @@ const ID_QUIT: usize = 5;
 const ID_CONFIG: usize = 6;
 const ID_SCREENSHOT: usize = 7;
 const ID_REGION: usize = 8;
+const ID_SETTINGS: usize = 9;
 const ID_TITLE: usize = 100;
 
 /// Tooltip and menu title: says so when nothing is being recorded.
@@ -105,7 +107,9 @@ pub fn menu(hwnd: HWND) -> Command {
         let _ = AppendMenuW(menu, MF_STRING, ID_SCREENSHOT, w!("Take screenshot"));
         let _ = AppendMenuW(menu, MF_STRING, ID_REGION, w!("Take region screenshot"));
         let _ = AppendMenuW(menu, MF_STRING, ID_FOLDER, w!("Open clips folder"));
-        let _ = AppendMenuW(menu, MF_STRING, ID_CONFIG, w!("Open config"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Settings"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_CONFIG, w!("Open config file"));
         let _ = AppendMenuW(menu, MF_STRING, ID_LOG, w!("Open log"));
         let _ = AppendMenuW(menu, MF_STRING, ID_RELOAD, w!("Reload config"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
@@ -133,6 +137,7 @@ pub fn menu(hwnd: HWND) -> Command {
             ID_SCREENSHOT => Command::Screenshot,
             ID_REGION => Command::Region,
             ID_FOLDER => Command::OpenFolder,
+            ID_SETTINGS => Command::Settings,
             ID_CONFIG => Command::OpenConfig,
             ID_LOG => Command::OpenLog,
             ID_RELOAD => Command::Reload,

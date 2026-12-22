@@ -109,7 +109,13 @@ pub fn create_window(instance: HINSTANCE, class: PCWSTR, clickable: bool) -> Opt
 /// window is on; the main monitor if there's no window.
 pub fn monitor_of(hwnd: HWND) -> Option<(HMONITOR, RECT, RECT)> {
     unsafe {
-        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+        monitor_info(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY))
+    }
+}
+
+/// None if it isn't connected (anymore).
+pub fn monitor_info(monitor: HMONITOR) -> Option<(HMONITOR, RECT, RECT)> {
+    unsafe {
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()

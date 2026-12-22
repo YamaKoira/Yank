@@ -28,11 +28,13 @@ mod fps;
 mod guard;
 mod hotkey;
 mod icon;
+mod monitors;
 mod overlay;
 mod panel;
 mod preview;
 mod procs;
 mod region;
+mod remote;
 mod save;
 mod screenshot;
 mod stitch;
@@ -41,6 +43,7 @@ mod tray;
 mod trigger;
 mod ts;
 mod ui;
+mod upgrade;
 mod watch;
 mod winapi;
 
@@ -61,7 +64,21 @@ fn main() {
 
     info!("Yank {} starting", env!("CARGO_PKG_VERSION"));
 
-    let cfg = match config::load(&exe_dir.join("yank.toml")) {
+    let toml = exe_dir.join("yank.toml");
+    match upgrade::file(&toml) {
+        Ok(None) => {}
+        Ok(Some(up)) => {
+            info!("yank.toml updated for this version: {} settings kept, the old file is yank.old.toml", up.kept);
+            if !up.dropped.is_empty() {
+                warn!("no longer used: {}", up.dropped.join(", "));
+            }
+            ui::notify(format!("Settings updated for Yank {}\nYour own were kept", env!("CARGO_PKG_VERSION")));
+        }
+        // Loading says what's wrong with it.
+        Err(e) => warn!("yank.toml not updated: {e}"),
+    }
+
+    let cfg = match config::load(&toml) {
         Ok(c) => Arc::new(c),
         Err(e) => {
             error!("{e}");
