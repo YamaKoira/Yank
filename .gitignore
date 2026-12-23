@@ -17,5 +17,5 @@ target/
 #.idea/
 
 .history
-.release
+release
 *.log
