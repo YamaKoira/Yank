@@ -13,7 +13,10 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
     D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270,
+    DXGI_MODE_ROTATION_ROTATE90, DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Graphics::Dxgi::{
     IDXGIDevice, IDXGIOutput1, IDXGIResource, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
 };
@@ -32,6 +35,29 @@ pub struct Image {
     pub width: u32,
     pub height: u32,
     pub bgr: Vec<u8>,
+}
+
+impl Image {
+    /// Turned clockwise by this many quarters.
+    fn turned(self, quarters: u32) -> Self {
+        let (w, h) = (self.width as usize, self.height as usize);
+        let (nw, nh) = if quarters % 2 == 0 { (w, h) } else { (h, w) };
+        if quarters % 4 == 0 {
+            return self;
+        }
+        let mut bgr = vec![0; self.bgr.len()];
+        for (i, px) in self.bgr.chunks_exact(3).enumerate() {
+            let (x, y) = (i % w, i / w);
+            let (nx, ny) = match quarters % 4 {
+                1 => (h - 1 - y, x),
+                2 => (w - 1 - x, h - 1 - y),
+                _ => (y, w - 1 - x),
+            };
+            let at = (ny * nw + nx) * 3;
+            bgr[at..at + 3].copy_from_slice(px);
+        }
+        Self { width: nw as u32, height: nh as u32, bgr }
+    }
 }
 
 /// Grab what monitor `monitor` (same numbering as the clips) shows right now.
@@ -149,7 +175,14 @@ pub fn capture(monitor: u32) -> Result<Image, String> {
         }
         context.Unmap(&staging, 0);
 
-        Ok(Image { width, height, bgr })
+        // A monitor on its side: Windows hands out its picture the way the panel itself has it.
+        let quarters = match duplication.GetDesc().Rotation {
+            DXGI_MODE_ROTATION_ROTATE90 => 1,
+            DXGI_MODE_ROTATION_ROTATE180 => 2,
+            DXGI_MODE_ROTATION_ROTATE270 => 3,
+            _ => 0,
+        };
+        Ok(Image { width, height, bgr }.turned(quarters))
     }
 }
 
@@ -213,5 +246,22 @@ pub fn encode(img: &Image, path: &Path, jpeg: bool) -> Result<(), String> {
         frame.Commit().map_err(|e| format!("frame: {e}"))?;
         encoder.Commit().map_err(|e| format!("encoder: {e}"))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_turn_clockwise() {
+        // 1 2 3
+        // 4 5 6
+        let img = || Image { width: 3, height: 2, bgr: (1..=6).flat_map(|v| [v; 3]).collect() };
+        let look = |i: Image| (i.width, i.height, i.bgr.chunks(3).map(|p| p[0]).collect::<Vec<_>>());
+        assert_eq!(look(img().turned(0)), (3, 2, vec![1, 2, 3, 4, 5, 6]));
+        assert_eq!(look(img().turned(1)), (2, 3, vec![4, 1, 5, 2, 6, 3]));
+        assert_eq!(look(img().turned(2)), (3, 2, vec![6, 5, 4, 3, 2, 1]));
+        assert_eq!(look(img().turned(3)), (2, 3, vec![3, 6, 2, 5, 1, 4]));
     }
 }

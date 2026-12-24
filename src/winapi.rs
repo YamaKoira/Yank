@@ -26,6 +26,8 @@ extern "system" {
     fn MessageBeep(kind: u32) -> i32;
     fn OpenInputDesktop(flags: u32, inherit: i32, access: u32) -> *mut core::ffi::c_void;
     fn CloseDesktop(desktop: *mut core::ffi::c_void) -> i32;
+    fn ShutdownBlockReasonCreate(window: *mut core::ffi::c_void, reason: *const u16) -> i32;
+    fn ShutdownBlockReasonDestroy(window: *mut core::ffi::c_void) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -38,6 +40,22 @@ extern "system" {
 pub fn beep(ok: bool) {
     unsafe {
         MessageBeep(if ok { MB_OK } else { MB_ICONHAND });
+    }
+}
+
+/// Ask Windows to wait with logging off or shutting down (it shows the reason), or let it go on again. Only
+/// works from the thread the window belongs to.
+pub fn hold_shutdown(window: *mut core::ffi::c_void, reason: Option<&str>) {
+    unsafe {
+        match reason {
+            Some(text) => {
+                let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+                ShutdownBlockReasonCreate(window, text.as_ptr());
+            }
+            None => {
+                ShutdownBlockReasonDestroy(window);
+            }
+        }
     }
 }
 

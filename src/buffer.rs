@@ -142,6 +142,11 @@ impl Replay {
         self.lock().keep = keep;
     }
 
+    /// Let go of what's too old. For when nothing new comes in: normally every new second does this.
+    pub fn trim(&self) {
+        self.lock().drop_old();
+    }
+
     /// ffmpeg stopped. What it recorded stays; whatever comes next is a new
     /// run with its own timestamps.
     pub fn end_run(&self) {
@@ -225,8 +230,6 @@ impl Replay {
 
 impl Inner {
     fn finish_current(&mut self) {
-        let keep = self.keep;
-        let now = Instant::now();
         if let Some(mut c) = self.current.take() {
             // Capacity was guessed up front; give the extra back.
             c.data.shrink_to_fit();
@@ -238,7 +241,13 @@ impl Inner {
                 data: Arc::new(c.data),
             });
         }
-        // Drop chunks that ended before the part we keep.
+        self.drop_old();
+    }
+
+    /// Drop chunks that ended before the part we keep.
+    fn drop_old(&mut self) {
+        let keep = self.keep;
+        let now = Instant::now();
         while self.done.front().is_some_and(|c| now.duration_since(c.end) >= keep) {
             self.done.pop_front();
         }

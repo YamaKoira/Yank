@@ -20,6 +20,8 @@ pub struct Store {
     /// Every setting there is ("fps.size").
     paths: Vec<String>,
     modified: Option<SystemTime>,
+    /// Nothing read yet.
+    first: bool,
     /// The file couldn't be read at all; saving starts it over.
     pub broken: Option<String>,
     checked: Result<Config, String>,
@@ -65,6 +67,7 @@ impl Store {
             default,
             path,
             modified: None,
+            first: true,
             broken: None,
             checked: Ok(Config::default()),
         };
@@ -80,11 +83,24 @@ impl Store {
     fn read(&mut self) {
         self.modified = modified(&self.path);
         let mine: Vec<(String, Value)> = self.changed_values();
+        // An editor empties the file before it writes to it: that isn't a file without settings.
+        if self.modified.is_some() && fs::metadata(&self.path).is_ok_and(|m| m.len() == 0) {
+            self.modified = None; // look again next time
+            if !self.first {
+                return;
+            }
+        }
+        self.first = false;
         // From an older version: fill in what's new. Yank does the same.
         let _ = upgrade::file(&self.path);
         self.broken = None;
         self.saved = match fs::read_to_string(&self.path) {
-            Err(_) => self.default.clone(), // no file yet
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.default.clone(), // no file yet
+            // There is one: saving must not just replace it.
+            Err(e) => {
+                self.broken = Some(format!("{e}"));
+                self.default.clone()
+            }
             Ok(text) => match upgrade::upgrade(&text) {
                 Err(e) => {
                     self.broken = Some(e);
@@ -309,6 +325,27 @@ mod tests {
         s.save().unwrap();
         let cfg = config::parse(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!((cfg.recording.buffer_seconds, cfg.fps.color.as_str()), (60, "#112233"));
+    }
+
+    #[test]
+    fn a_file_being_written_is_waited_for() {
+        let path = temp("half", &DEFAULT_TOML.replace("buffer_seconds = 120", "buffer_seconds = 60"));
+        let mut s = Store::open(path.clone());
+        fs::write(&path, "").unwrap();
+        s.modified = None;
+        s.reread_if_changed();
+        assert_eq!(s.number("recording.buffer_seconds"), 60.0);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "");
+    }
+
+    #[test]
+    fn a_file_that_isnt_text_is_kept() {
+        let path = temp("bytes", "");
+        fs::write(&path, [0xFF, 0xFE, b'a', 0]).unwrap(); // UTF-16
+        let mut s = Store::open(path.clone());
+        assert!(s.broken.is_some());
+        s.save().unwrap();
+        assert_eq!(fs::read(upgrade::backup_path(&path)).unwrap(), [0xFF, 0xFE, b'a', 0]);
     }
 
     #[test]

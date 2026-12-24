@@ -962,6 +962,15 @@ pub fn check_types(text: &str) -> Result<Config, String> {
     toml::from_str(text).map_err(|e| format!("yank.toml is not valid: {e}"))
 }
 
+/// Where clips go unless the settings say otherwise: Videos\Yank.
+pub fn default_dir() -> PathBuf {
+    std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Videos")
+        .join("Yank")
+}
+
 impl Config {
     fn warn_unknown(&self, path: &Path) {
         let sections: [(&str, &Unknown); 10] = [
@@ -1138,11 +1147,7 @@ impl Config {
         if !dir.is_empty() {
             return PathBuf::from(dir);
         }
-        std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("Videos")
-            .join("Yank")
+        default_dir()
     }
 
     pub fn screenshot_dir(&self) -> PathBuf {

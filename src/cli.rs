@@ -14,7 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
 };
 
-use crate::remote;
+use crate::{procs, remote};
 
 /// A clip that's being saved is finished first (app::finish_saving).
 const PATIENCE_MS: u32 = 65_000;
@@ -25,13 +25,21 @@ pub fn run() -> Option<i32> {
     let ok = match args.next()?.to_str()? {
         // Whatever version is running: they all have these windows.
         "--quit" => unsafe {
-            let settings = quit(FindWindowW(None, w!("Yank settings")).ok());
+            // (By its title, which an Explorer window of a folder with that name has too.)
+            let settings = quit(FindWindowW(None, w!("Yank settings")).ok().filter(|h| is_yanks(*h)));
             quit(FindWindowW(remote::MAIN_CLASS, None).ok()) && settings
         },
         "--shortcut" => shortcut(Path::new(&args.next()?)).is_ok(),
         _ => return None,
     };
     Some(if ok { 0 } else { 1 })
+}
+
+/// Does the window belong to one of Yank's own programs?
+fn is_yanks(hwnd: HWND) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    procs::names().get(&pid).is_some_and(|name| name.to_lowercase().starts_with("yank"))
 }
 
 /// Ask a program to close and wait until it's gone. True if it is.

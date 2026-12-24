@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 
 use crate::buffer::{Replay, Snapshot};
-use crate::config::Config;
+use crate::config::{self, Config};
 use crate::ui;
 use crate::winapi::{self, CREATE_NO_WINDOW};
 
@@ -63,9 +63,8 @@ pub fn save(cfg: &Config, replay: &Replay, of: Option<&str>) -> Result<Saved, St
 
     // Still get a playable clip: try again with video only, and keep the
     // raw stream (audio included) next to it.
-    let raw = out.with_extension("ts");
-    let kept = write_raw(&raw, &snap)
-        .map(|()| format!("raw stream kept as {}", raw.display()))
+    let kept = keep_raw(&out, &snap)
+        .map(|raw| format!("raw stream kept as {}", raw.display()))
         .unwrap_or_else(|e| format!("couldn't keep the raw stream either: {e}"));
 
     match remux(cfg, &snap, &out, &["-map", "0:v"]) {
@@ -127,6 +126,28 @@ fn remux(cfg: &Config, snap: &Snapshot, out: &Path, map: &[&str]) -> Result<(), 
     Err(if text.is_empty() { format!("ffmpeg stopped ({})", output.status) } else { text })
 }
 
+/// The raw stream next to where the clip should have gone, or wherever there is room (that disk may be full).
+fn keep_raw(clip: &Path, snap: &Snapshot) -> io::Result<PathBuf> {
+    let here = clip.with_extension("ts");
+    let name = here.file_name().unwrap_or_default().to_owned();
+    let elsewhere = [config::default_dir(), std::env::temp_dir()].map(|dir| dir.join(&name));
+    let mut failed = None;
+    for path in std::iter::once(here).chain(elsewhere) {
+        if let Some(dir) = path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        match write_raw(&path, snap) {
+            Ok(()) => return Ok(path),
+            Err(e) => {
+                warn!("can't write {}: {e}", path.display());
+                let _ = fs::remove_file(&path);
+                failed.get_or_insert(e);
+            }
+        }
+    }
+    Err(failed.unwrap_or_else(|| io::ErrorKind::Other.into()))
+}
+
 fn write_raw(path: &Path, snap: &Snapshot) -> io::Result<()> {
     let mut w = BufWriter::with_capacity(1 << 20, File::create(path)?);
     snap.write_to(&mut w)
@@ -140,8 +161,16 @@ pub struct Sorting {
     pub program_name: bool,
 }
 
-/// Where the next file goes, with its folders made. `of`: the program it's of.
+/// Where the next file goes, with its folders made. `of`: the program it's of. If `base` can't be used (a drive
+/// that isn't plugged in), it's Videos\Yank instead: better in the wrong place than lost.
 pub fn destination(base: &Path, sort: Sorting, of: Option<&str>, ext: &str) -> Result<PathBuf, String> {
+    place(base, sort, of, ext).or_else(|e| {
+        warn!("{e}: using the default folder");
+        place(&config::default_dir(), sort, of, ext).map_err(|_| e)
+    })
+}
+
+fn place(base: &Path, sort: Sorting, of: Option<&str>, ext: &str) -> Result<PathBuf, String> {
     let t = winapi::local_time();
     let mut dir = base.to_path_buf();
     if sort.program_folders {
@@ -152,7 +181,9 @@ pub fn destination(base: &Path, sort: Sorting, of: Option<&str>, ext: &str) -> R
     }
     if let Err(e) = fs::create_dir_all(&dir) {
         // Better in the wrong place than not at all.
-        warn!("can't create {}: {e}", dir.display());
+        if dir != base {
+            warn!("can't create {}: {e}", dir.display());
+        }
         dir = base.to_path_buf();
         fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     }
@@ -207,6 +238,15 @@ mod tests {
         assert_eq!(place(true, false, true, Some("game")), (PathBuf::new(), "game".into()));
         fs::remove_dir_all(&base).unwrap();
     }
+    #[test]
+    fn a_folder_that_cant_be_made_is_an_error_here() {
+        let file = std::env::temp_dir().join(format!("yank-nofolder-{}", std::process::id()));
+        fs::write(&file, "").unwrap();
+        let sort = Sorting { program_folders: false, month_folders: false, program_name: true };
+        assert!(super::place(&file.join("clips"), sort, None, "mp4").is_err());
+        fs::remove_file(&file).unwrap();
+    }
+
     use std::time::Duration;
 
     /// One TS packet that starts a video keyframe.

@@ -63,6 +63,7 @@ fn main() {
     let exe_dir = exe_dir();
     logging::init(&exe_dir.join("yank.log"));
 
+    logging::log_panics();
     if !ui::single_instance() {
         ui::error_box("Yank is already running (look for it in the tray).");
         return;

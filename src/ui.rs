@@ -17,6 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, MSGFLT_ALLOW,
     PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, TranslateMessage,
     KillTimer, SetTimer, HMENU, MB_ICONERROR, MB_OK, MSG, WINDOW_EX_STYLE, WM_APP, WM_CONTEXTMENU, WM_DESTROY,
+    WM_ENDSESSION, WM_QUERYENDSESSION,
     WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
@@ -494,6 +495,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_NOTE => {
             let note = Box::from_raw(lparam.0 as *mut Note);
             show_note(*note);
+            LRESULT(0)
+        }
+        // Logging off or shutting down in the middle of saving: Windows waits a little for that.
+        WM_QUERYENDSESSION => {
+            if app::saving() {
+                winapi::hold_shutdown(hwnd.0, Some("Yank is saving a clip"));
+            }
+            LRESULT(1)
+        }
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                // Yank ends when this returns.
+                app::finish_saving();
+                overlay::shutdown();
+                info!("Yank quitting: Windows is shutting down or logging off");
+            }
+            winapi::hold_shutdown(hwnd.0, None);
             LRESULT(0)
         }
         WM_DESTROY => {

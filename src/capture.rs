@@ -41,7 +41,16 @@ enum End {
 pub fn spawn(replay: Arc<Replay>) {
     thread::Builder::new()
         .name("capture".into())
-        .spawn(move || supervise(&replay))
+        .spawn(move || loop {
+            // It never returns, so getting past this means that it crashed (the log says where). One bug must not
+            // end a replay recorder that's thought to be running.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| supervise(&replay)));
+            replay.end_run();
+            ui::set_recording(false);
+            winapi::beep(false);
+            ui::alert("Recording crashed\nStarting it again, see the log".into());
+            thread::sleep(Duration::from_secs(5));
+        })
         .expect("could not start the capture thread");
 }
 
@@ -112,6 +121,10 @@ pub fn args(cfg: &Config, audio: Option<Format>) -> Vec<String> {
             &cfg.audio.bitrate,
             "-ac",
             "2",
+            // Always the same, whatever the output device runs at: recordings from before and after switching
+            // to another one fit in the same clip.
+            "-ar",
+            "48000",
         ]));
     }
 
@@ -174,8 +187,22 @@ fn wait_for_desktop() -> bool {
     true
 }
 
+/// Wait before trying again, unless the settings change meanwhile (true).
+fn nap(replay: &Replay, how_long: Duration) -> bool {
+    let until = Instant::now() + how_long;
+    while Instant::now() < until {
+        if RESTART_REQUESTED.load(Ordering::SeqCst) {
+            return true;
+        }
+        replay.trim();
+        thread::sleep(Duration::from_millis(250));
+    }
+    false
+}
+
 fn supervise(replay: &Replay) {
     let mut last: (String, Vec<String>) = Default::default();
+    let mut logged: Vec<String> = Vec::new();
     let mut quick_fails: u32 = 0;
     let mut status = Status { failing: false, down_since: Some(Instant::now()), started_for: None };
     let mut grace_until: Option<Instant> = None;
@@ -196,12 +223,18 @@ fn supervise(replay: &Replay) {
         let cfg = config::current();
         let cfg = cfg.as_ref();
         let audio = audio_source(cfg);
+        // Without the output device's format: that only changes what goes in.
+        let settings = args(cfg, audio.as_ref().map(|_| audio::APP_FORMAT));
         let args = args(cfg, audio.as_ref().map(|(f, _)| *f));
-        if last.0 != cfg.recording.ffmpeg || last.1 != args {
-            info!("capture: {} {}", cfg.recording.ffmpeg, args.join(" "));
+        if last.0 != cfg.recording.ffmpeg || last.1 != settings {
             // Other settings: the old footage can't go in the same clip.
             replay.clear();
-            last = (cfg.recording.ffmpeg.clone(), args.clone());
+            last = (cfg.recording.ffmpeg.clone(), settings);
+            logged.clear();
+        }
+        if logged != args {
+            info!("capture: {} {}", cfg.recording.ffmpeg, args.join(" "));
+            logged = args.clone();
         }
 
         let started = Instant::now();
@@ -271,7 +304,9 @@ fn supervise(replay: &Replay) {
         }
         let wait = Duration::from_secs(1u64 << quick_fails); // 2, 4, 8 ... 32 s
         warn!("restarting capture in {} s", wait.as_secs());
-        thread::sleep(wait);
+        if nap(replay, wait) {
+            quick_fails = 0;
+        }
     }
 }
 
@@ -457,5 +492,10 @@ mod tests {
         let with = args(&cfg, Some(audio::APP_FORMAT)).join(" ");
         assert!(with.contains("-f f32le -ar 48000 -ac 2") && with.contains("-map 1:a") && with.ends_with("pipe:1"));
         assert!(!args(&cfg, None).join(" ").contains("pipe:0"));
+        // Whatever goes in, the same comes out.
+        let odd = Format { rate: 44_100, channels: 8, float: true };
+        let odd = args(&cfg, Some(odd)).join(" ");
+        assert!(odd.contains("-ar 44100 -ac 8"));
+        assert_eq!(odd.split("-map").last(), with.split("-map").last());
     }
 }
